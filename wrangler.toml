@@ -55,7 +55,7 @@ DEPLOY_MAX_RETRIES = "3"
 RATE_LIMIT_STRICT = "true"
 CLAREOS_BROKER_ENABLED = "false"
 CLAREOS_ALLOW_ENV_INSTALLATION_FALLBACK = "false"
-CLOUDFLARE_OAUTH_SCOPES = "openid profile email offline_access account:read workers-platform.read"
+CLOUDFLARE_OAUTH_DEFAULT_PROFILE = "basic_account_management"
 
 [env.staging]
 name = "clareos-staging"
@@ -82,7 +82,7 @@ DEPLOY_MAX_RETRIES = "3"
 RATE_LIMIT_STRICT = "true"
 CLAREOS_BROKER_ENABLED = "false"
 CLAREOS_ALLOW_ENV_INSTALLATION_FALLBACK = "false"
-CLOUDFLARE_OAUTH_SCOPES = "openid profile email offline_access account:read workers-platform.read"
+CLOUDFLARE_OAUTH_DEFAULT_PROFILE = "basic_account_management"
 
 [env.preview]
 name = "clareos-preview"
@@ -109,7 +109,7 @@ DEPLOY_MAX_RETRIES = "3"
 RATE_LIMIT_STRICT = "true"
 CLAREOS_BROKER_ENABLED = "false"
 CLAREOS_ALLOW_ENV_INSTALLATION_FALLBACK = "false"
-CLOUDFLARE_OAUTH_SCOPES = "openid profile email offline_access account:read workers-platform.read"
+CLOUDFLARE_OAUTH_DEFAULT_PROFILE = "basic_account_management"
 
 # Dashboard & Secrets Persistence (`keep_vars = true` above preserves Cloudflare Dashboard plaintext variables across deploys;
 # `ENCRYPTION_KEY_VERSION` is omitted from `[vars]` so dashboard/GitHub key rotation versions such as `v2` are never reset to `v1`).

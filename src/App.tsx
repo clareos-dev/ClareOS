@@ -19,6 +19,11 @@ const AuthView = lazy(() => import('./components/AuthView').then((m) => ({ defau
 const CloudflareAiView = lazy(() =>
   import('./components/ai/CloudflareAiView').then((m) => ({ default: m.CloudflareAiView }))
 );
+const CloudflarePermissionsView = lazy(() =>
+  import('./components/integrations/CloudflarePermissionsView').then((m) => ({
+    default: m.CloudflarePermissionsView,
+  }))
+);
 const DeploymentsView = lazy(() => import('./components/DeploymentsView').then((m) => ({ default: m.DeploymentsView })));
 const DomainsWorkspaceView = lazy(() =>
   import('./components/domains/DomainsWorkspaceView').then((m) => ({ default: m.DomainsWorkspaceView }))
@@ -788,6 +793,17 @@ function AppShell() {
         },
       },
       {
+        id: 'setting:oauth-permissions',
+        category: 'Settings',
+        title: 'Cloudflare OAuth Permissions Manager (384 Scopes)',
+        subtitle: 'OAuth Permissions · Manage profiles, functional groups, and canonical scopes',
+        keywords: 'cloudflare oauth scopes permissions profiles 384 registry',
+        onSelect: () => {
+          navigateToTab('cloudflare_permissions');
+          setPaletteOpen(false);
+        },
+      },
+      {
         id: 'setting:mfa',
         category: 'Settings',
         title: 'MFA (TOTP) & WebAuthn Passkeys',
@@ -1371,6 +1387,16 @@ function AppShell() {
               userRole={user.role}
               onRefresh={refreshWorkspace}
               onOpenDoc={openDoc}
+              onOpenPermissions={() => navigateToTab('cloudflare_permissions')}
+            />
+          )}
+
+          {activeTab === 'cloudflare_permissions' && (
+            <CloudflarePermissionsView
+              canManage={user.permissions?.includes('accounts.write') ?? user.role !== 'viewer'}
+              onConnectionChanged={refreshWorkspace}
+              onOpenAccounts={() => navigateToTab('accounts')}
+              onOpenDoc={openDoc}
             />
           )}
 
@@ -1570,6 +1596,7 @@ function AppShell() {
               onToggleTheme={toggleTheme}
               onOrganizationUpdated={refreshWorkspace}
               onOpenDoc={openDoc}
+              onOpenPermissions={() => navigateToTab('cloudflare_permissions')}
             />
           )}
 

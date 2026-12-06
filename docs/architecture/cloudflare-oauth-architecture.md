@@ -8,7 +8,7 @@ ClareOS maintains a strict boundary between **ClareOS User Authentication** (who
 | --- | --- | --- |
 | ClareOS User Sign-In | Email/Password (Argon2id), Magic Link, Email OTP, Google/GitHub/Microsoft OAuth, Passkeys (WebAuthn), TOTP, `wm_session` | `users`, `sessions`, `user_oauth_accounts`, `organizations`, `organization_members` |
 | Central Broker OAuth (`CLAREOS_BROKER_BASE_URL`) | Installation-bound S2S broker (configured via `CLAREOS_BROKER_BASE_URL`) with domain verification, HKDF-SHA256 HMAC signing, PKCE `S256`, and `clareos_broker_bind` CSRF binding | `broker_installations`, `broker_oauth_states`, `broker_oauth_pending`, `cloudflare_accounts` |
-| Direct Cloudflare OAuth 2.0 (Fallback) | Self-hosted Cloudflare OAuth app (`dash.cloudflare.com/oauth2/*`) with PKCE `S256` | `cloudflare_accounts`, `oauth_states`, `cloudflare_oauth_connections` |
+| Direct Cloudflare OAuth 2.0 (Fallback) | Self-hosted Cloudflare OAuth app (`dash.cloudflare.com/oauth2/*`) with PKCE `S256` & 384-scope Permission Manager | `cloudflare_accounts`, `oauth_states`, `cloudflare_oauth_connections`, `cloudflare_oauth_permission_profiles`, `cloudflare_oauth_permission_configs` |
 | Scoped API Tokens | Cloudflare account-scoped API tokens (`verifyTokenAndAccount`) | `cloudflare_accounts` |
 | Zero Trust Admin Gate (Optional) | Cloudflare Access (`Cf-Access-Jwt-Assertion` verified via team JWKS) | Request-scoped Zero Trust context |
 
@@ -83,27 +83,33 @@ A broker installation is bound **once per deployment origin** (`https://<app-ori
 
 ---
 
-## Cloudflare Self-Managed Direct OAuth 2.0 + PKCE Flow
+## Cloudflare Self-Managed Direct OAuth 2.0 + PKCE Flow & 384-Scope Permission System
 
-ClareOS implements the official Cloudflare OAuth 2.0 Authorization Code + PKCE (`S256`) public client flow in `src/worker/routes/cloudflare-integrations.ts` (alongside legacy `/api/accounts/oauth/*` compatibility in `src/worker/routes/accounts.ts`):
+ClareOS implements the official Cloudflare OAuth 2.0 Authorization Code + PKCE (`S256`) public client flow in `src/worker/routes/cloudflare-integrations.ts` (alongside `/api/accounts/oauth/*` in `src/worker/routes/accounts.ts`) backed by the modular permission system in `src/integrations/cloudflare/oauth/`:
 
-1. **Endpoints & Client Mode (`token_endpoint_auth_method: 'none'`)**:
+1. **Separated Storage & Canonical 384-Scope Registry (`src/integrations/cloudflare/oauth/registry.ts`)**:
+   - Static metadata for all **384 exact canonical Cloudflare OAuth scopes**, **10 functional permission groups** (`account_identity`, `dns_domains`, `workers_compute`, `network_connectivity`, `security_zero_trust`, `analytics_observability`, `storage_data`, `media_communications`, `developer_platform_ai`, `advanced_specialized`), and **7 built-in profiles** (`basic_account_management`, `dns_manager`, `developer_platform`, `security_manager`, `network_manager`, `analytics_manager`, `full_cloudflare_management`) live in version-controlled TypeScript code — never inside oversized Worker `plain_text` bindings (`CLOUDFLARE_OAUTH_DEFAULT_PROFILE` replaces `CLOUDFLARE_OAUTH_SCOPES`).
+   - Per-user/organization active selections (`cloudflare_oauth_permission_configs`) and reusable organization custom profiles (`cloudflare_oauth_permission_profiles`) are persisted in D1 via migration `0038_cloudflare_oauth_permissions.sql` (`GET/PUT /api/integrations/cloudflare/permissions/config`, `POST/PATCH/DELETE /api/integrations/cloudflare/permissions/profiles`, `GET .../registry`, `POST .../preview`).
+2. **Scope Aggregation, Strict Validation & URL Guardrails (`aggregator.ts`)**:
+   - Aggregates active built-in profiles + custom D1 profiles + group toggles + features + `includedScopes` minus `excludedScopes`, deduplicates deterministically, and rejects unknown scopes, group names passed as scopes, and unsupported OIDC/offline placeholders (`openid`, `profile`, `email`, `offline`, `offline_access`).
+   - Enforces scope byte and authorize URL length caps (`OAUTH_SCOPE_LIMIT_EXCEEDED` with per-group split guidance), never truncating selected permissions silently.
+3. **Endpoints & Client Mode (`token_endpoint_auth_method: 'none'`)**:
    - Authorization: `https://dash.cloudflare.com/oauth2/auth`
    - Token: `https://dash.cloudflare.com/oauth2/token`
    - Revoke: `https://dash.cloudflare.com/oauth2/revoke`
    - UserInfo: `https://dash.cloudflare.com/oauth2/userinfo`
    - OpenID Discovery: `https://dash.cloudflare.com/.well-known/openid-configuration`
    - Only `CLOUDFLARE_OAUTH_CLIENT_ID` and `CLOUDFLARE_OAUTH_REDIRECT_URI` (or derived `${APP_URL}/api/integrations/cloudflare/callback`) are required; `CLOUDFLARE_OAUTH_CLIENT_SECRET` is optional and never exposed to browsers.
-2. **Initiation (`GET/POST /api/integrations/cloudflare/connect`)**:
+4. **Initiation (`GET/POST /api/integrations/cloudflare/connect`)**:
    - Requires authenticated ClareOS user with `accounts.write` permission, CSRF/Origin validation, and verified email (`sensitive` mode).
-   - Resolves least-privilege scopes from selected features (`CLOUDFLARE_OAUTH_FEATURES` in `src/integrations/cloudflare/oauth/index.ts`), generates a 32-byte cryptographic `state` (stored as SHA-256 hash in `oauth_states` with 10-minute TTL) and PKCE `code_verifier` / `code_challenge` (`S256`, encrypted at rest).
+   - Resolves effective canonical scopes (from request override, saved D1 permission config, or `CLOUDFLARE_OAUTH_DEFAULT_PROFILE`), generates a 32-byte cryptographic `state` (stored as SHA-256 hash in `oauth_states` with 10-minute TTL) and PKCE `code_verifier` / `code_challenge` (`S256`, encrypted at rest).
    - Validates `redirectUri` against trusted origins and allowed callback paths before redirecting or returning `{ url }`.
-3. **Callback & Explicit Account Consent (`GET /api/integrations/cloudflare/callback`)**:
+5. **Callback & Explicit Account Consent (`GET /api/integrations/cloudflare/callback`)**:
    - Atomically consumes `oauth_states` (`consumed_at IS NULL AND expires_at > now` + `code_verifier_encrypted = '[CONSUMED]'`) to prevent replay and race conditions, and validates optional `wm_session` binding.
    - Performs server-side `POST https://dash.cloudflare.com/oauth2/token` exchange using `client_id`, `code`, `redirect_uri`, and `code_verifier` (omitting `client_secret` for public PKCE clients).
    - Discovers authorized accounts via `GET /accounts`. If zero accounts were granted, stores nothing and returns an explicit error. Never trusts frontend-supplied account IDs as proof of authorization.
    - Encrypts access and refresh tokens via AES-256-GCM into `cloudflare_oauth_connections` and reconciles explicitly authorized rows in `cloudflare_accounts`.
-4. **User + Organization Isolation & Token Lifecycle**:
+6. **User + Organization Isolation & Token Lifecycle**:
    - Every `cloudflare_oauth_connections` row is keyed by `(user_id, organization_id)` and all status, account-listing, refresh, disconnect, and revoke queries filter by `WHERE id = ? AND user_id = ? AND organization_id = ?`.
    - `POST /api/integrations/cloudflare/refresh`: Refreshes access tokens via `grant_type=refresh_token` and transitions connections to `expired` if rejected upstream.
    - `POST /api/integrations/cloudflare/disconnect`: Wipes local encrypted tokens and stops sync without calling Cloudflare's revoke endpoint or deleting unrelated projects/deployments.

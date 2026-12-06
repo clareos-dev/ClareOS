@@ -12,6 +12,7 @@ import {
   Globe,
   History,
   Home,
+  KeyRound,
   Layers,
   LayoutDashboard,
   Rocket,
@@ -29,6 +30,7 @@ export type NavTab =
   | 'overview'
   | 'sites_apps'
   | 'accounts'
+  | 'cloudflare_permissions'
   | 'workers'
   | 'cloudflare_ai'
   | 'resources'
@@ -75,6 +77,12 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: 'sites apps onboarding readiness health diagnostics unified overview launch',
       },
       { id: 'accounts', label: 'Cloudflare Accounts', icon: Cloud, keywords: 'tokens oauth import health' },
+      {
+        id: 'cloudflare_permissions',
+        label: 'OAuth Permissions',
+        icon: KeyRound,
+        keywords: 'cloudflare oauth scopes permissions profiles least privilege 384 rbac',
+      },
       {
         id: 'agency',
         label: 'Agency & Clients',
@@ -267,6 +275,12 @@ export const GUIDED_NAV_SECTIONS: NavSection[] = [
     accentClass: 'text-zinc-400 dark:text-zinc-500',
     items: [
       { id: 'accounts', label: 'Cloudflare Accounts', icon: Cloud, keywords: 'tokens oauth import health' },
+      {
+        id: 'cloudflare_permissions',
+        label: 'OAuth Permissions',
+        icon: KeyRound,
+        keywords: 'cloudflare oauth scopes permissions profiles least privilege 384 rbac',
+      },
       { id: 'team', label: 'Team & Permissions', icon: Users, keywords: 'members rbac invites roles' },
       { id: 'security', label: 'Account Security', icon: Shield, keywords: 'mfa totp passkeys sessions sso' },
       {

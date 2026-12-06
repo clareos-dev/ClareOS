@@ -171,7 +171,7 @@ describe('Automated Cloudflare Deployment Architecture', () => {
       }
       if (joined.includes('d1 migrations apply')) {
         state.migrated = true;
-        return { status: 0, stdout: 'Applied 37 migrations', stderr: '' };
+        return { status: 0, stdout: 'Applied 38 migrations', stderr: '' };
       }
       if (joined.includes('d1 execute') && joined.includes('sqlite_master')) {
         const tables = state.migrated

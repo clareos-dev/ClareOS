@@ -4,10 +4,22 @@ import { z } from 'zod';
 import {
   CLOUDFLARE_OAUTH_FEATURES,
   CLOUDFLARE_OAUTH_OPENID_CONFIG_URL,
+  CloudflareScopeAggregationError,
+  MAX_CONFIGURABLE_AUTHORIZE_URL_LENGTH,
+  MIN_AUTHORIZE_URL_LENGTH,
+  aggregateCloudflareOAuthScopes,
   evaluateGrantedFeatureAccess,
   parseScopeString,
-  resolveCloudflareFeatureScopes,
 } from '../../integrations/cloudflare/oauth';
+import {
+  buildPermissionRegistryPayload,
+  buildSelectedCustomProfileInputs,
+  createCustomPermissionProfile,
+  listCustomPermissionProfiles,
+  resolveEffectiveCloudflareOAuthScopes,
+  saveActivePermissionConfig,
+  updateCustomPermissionProfile,
+} from '../services/cloudflare-oauth-permissions';
 import {
   CLOUDFLARE_OAUTH_AUTH_URL,
   CLOUDFLARE_OAUTH_REVOKE_URL,
@@ -254,11 +266,60 @@ function safeJsonForInlineScript(payload: Record<string, unknown>): string {
 
 const connectBodySchema = z.object({
   features: z.array(z.string()).optional(),
+  profiles: z.array(z.string()).optional(),
+  customProfileIds: z.array(z.string()).optional(),
+  groups: z.array(z.string()).optional(),
   scopes: z.array(z.string()).optional(),
+  excludedScopes: z.array(z.string()).optional(),
   redirectUri: z.string().url().optional(),
   mode: z.enum(['json', 'redirect']).optional(),
   responseMode: z.enum(['popup', 'redirect']).optional(),
   connectionId: z.string().uuid().optional(),
+});
+
+const permissionConfigBodySchema = z.object({
+  activeProfileIds: z.array(z.string().min(1).max(80)).max(20).default([]),
+  customProfileIds: z.array(z.string().uuid()).max(20).default([]),
+  selectedGroups: z.array(z.string().min(1).max(80)).max(20).default([]),
+  includedScopes: z.array(z.string().min(1).max(120)).max(500).default([]),
+  excludedScopes: z.array(z.string().min(1).max(120)).max(500).default([]),
+  maxAuthorizeUrlLength: z
+    .number()
+    .int()
+    .min(MIN_AUTHORIZE_URL_LENGTH)
+    .max(MAX_CONFIGURABLE_AUTHORIZE_URL_LENGTH)
+    .optional(),
+});
+
+const customProfileCreateSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(400).optional(),
+  baseProfileIds: z.array(z.string().min(1).max(80)).max(20).default([]),
+  selectedGroups: z.array(z.string().min(1).max(80)).max(20).default([]),
+  includedScopes: z.array(z.string().min(1).max(120)).max(500).default([]),
+  excludedScopes: z.array(z.string().min(1).max(120)).max(500).default([]),
+});
+
+const customProfileUpdateSchema = customProfileCreateSchema.partial().refine(
+  (data) => Object.keys(data).length > 0,
+  'At least one field must be provided to update a permission profile.'
+);
+
+const permissionPreviewSchema = z.object({
+  activeProfileIds: z.array(z.string()).default([]),
+  customProfileIds: z.array(z.string().uuid()).default([]),
+  selectedGroups: z.array(z.string()).default([]),
+  featureIds: z.array(z.string()).default([]),
+  includedScopes: z.array(z.string()).default([]),
+  excludedScopes: z.array(z.string()).default([]),
+  maxAuthorizeUrlLength: z
+    .number()
+    .int()
+    .min(MIN_AUTHORIZE_URL_LENGTH)
+    .max(MAX_CONFIGURABLE_AUTHORIZE_URL_LENGTH)
+    .optional(),
+  fallbackToDefaultProfile: z.boolean().optional(),
+  allowEmpty: z.boolean().optional(),
 });
 
 const connectionActionSchema = z.object({
@@ -275,8 +336,12 @@ async function handleStatusRequest(c: Context<{ Bindings: WorkerEnv; Variables: 
   const auth = c.get('auth');
   const creds = getOAuthClientCredentials(c.env);
   const redirectUri = resolveIntegrationRedirectUri(c);
-  const defaultScopeResolution = resolveCloudflareFeatureScopes({
-    configuredDefaultScopes: c.env.CLOUDFLARE_OAUTH_SCOPES || process.env.CLOUDFLARE_OAUTH_SCOPES,
+  const effective = await resolveEffectiveCloudflareOAuthScopes({
+    env: c.env,
+    organizationId: auth.organizationId,
+    userId: auth.userId,
+    redirectUri,
+    fallbackStrategy: 'default_profile',
   });
 
   const rows = await c.env.DB.prepare(
@@ -307,8 +372,22 @@ async function handleStatusRequest(c: Context<{ Bindings: WorkerEnv; Variables: 
       openidConfiguration: CLOUDFLARE_OAUTH_OPENID_CONFIG_URL,
     },
     featureCatalog: CLOUDFLARE_OAUTH_FEATURES,
-    defaultFeatures: defaultScopeResolution.featureIds,
-    defaultScopes: defaultScopeResolution.scopes,
+    defaultFeatures: effective.resolved.featureIds,
+    defaultScopes: effective.resolved.scopes,
+    activePermissionSummary: {
+      source: effective.source,
+      isDefault: effective.config.isDefault,
+      defaultProfileId: effective.config.defaultProfileId,
+      activeProfileIds: effective.config.activeProfileIds,
+      customProfileIds: effective.config.customProfileIds,
+      selectedGroups: effective.config.selectedGroups,
+      profileIds: effective.resolved.profileIds,
+      groupIds: effective.resolved.groupIds,
+      scopeCount: effective.resolved.scopeCount,
+      scopeBytes: effective.resolved.scopeBytes,
+      estimatedAuthorizeUrlLength: effective.resolved.estimatedAuthorizeUrlLength,
+      maxAuthorizeUrlLength: effective.resolved.maxAuthorizeUrlLength,
+    },
     connections,
     activeConnection: activeConnections[0] ?? null,
   });
@@ -350,14 +429,23 @@ async function handleConnectRequest(c: Context<{ Bindings: WorkerEnv; Variables:
     }
     input = parsed.data;
   } else {
-    const featuresQuery = (c.req.query('features') || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const scopesQuery = (c.req.query('scopes') || '')
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parseCsv = (paramName: string) =>
+      (c.req.query(paramName) || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const parseSpaceOrCsv = (paramName: string) =>
+      (c.req.query(paramName) || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    const featuresQuery = parseCsv('features');
+    const profilesQuery = parseCsv('profiles');
+    const customProfilesQuery = parseCsv('customProfileIds');
+    const groupsQuery = parseCsv('groups');
+    const scopesQuery = parseSpaceOrCsv('scopes');
+    const excludedQuery = parseSpaceOrCsv('excludedScopes');
     const modeParam = c.req.query('mode');
     const responseModeParam = c.req.query('responseMode');
     const redirectUriParam = c.req.query('redirectUri');
@@ -365,7 +453,11 @@ async function handleConnectRequest(c: Context<{ Bindings: WorkerEnv; Variables:
 
     input = {
       features: featuresQuery.length > 0 ? featuresQuery : undefined,
+      profiles: profilesQuery.length > 0 ? profilesQuery : undefined,
+      customProfileIds: customProfilesQuery.length > 0 ? customProfilesQuery : undefined,
+      groups: groupsQuery.length > 0 ? groupsQuery : undefined,
       scopes: scopesQuery.length > 0 ? scopesQuery : undefined,
+      excludedScopes: excludedQuery.length > 0 ? excludedQuery : undefined,
       redirectUri: redirectUriParam || undefined,
       mode: modeParam === 'json' || modeParam === 'redirect' ? modeParam : undefined,
       responseMode: responseModeParam === 'popup' || responseModeParam === 'redirect' ? responseModeParam : undefined,
@@ -404,12 +496,34 @@ async function handleConnectRequest(c: Context<{ Bindings: WorkerEnv; Variables:
     );
   }
 
-  const scopeResolution = resolveCloudflareFeatureScopes({
-    featureIds: input.features,
-    extraScopes: input.scopes,
-    configuredDefaultScopes: c.env.CLOUDFLARE_OAUTH_SCOPES || process.env.CLOUDFLARE_OAUTH_SCOPES,
-  });
+  let effective;
+  try {
+    effective = await resolveEffectiveCloudflareOAuthScopes({
+      env: c.env,
+      organizationId: auth.organizationId,
+      userId: auth.userId,
+      redirectUri,
+      fallbackStrategy: 'default_profile',
+      override: {
+        profileIds: input.profiles,
+        customProfileIds: input.customProfileIds,
+        groupIds: input.groups,
+        featureIds: input.features,
+        includedScopes: input.scopes,
+        excludedScopes: input.excludedScopes,
+      },
+    });
+  } catch (err) {
+    if (err instanceof CloudflareScopeAggregationError) {
+      return c.json({ error: err.message, code: err.code, details: err.details }, 400);
+    }
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to resolve Cloudflare OAuth permission scopes' },
+      400
+    );
+  }
 
+  const scopeResolution = effective.resolved;
   const state = generateSecureToken(32);
   const stateHash = sha256Hex(state);
   const pkce = await generatePkcePair();
@@ -454,6 +568,22 @@ async function handleConnectRequest(c: Context<{ Bindings: WorkerEnv; Variables:
   });
   const url = `${CLOUDFLARE_OAUTH_AUTH_URL}?${authParams.toString()}`;
 
+  if (url.length > scopeResolution.maxAuthorizeUrlLength) {
+    return c.json(
+      {
+        error: `Authorize URL length (${url.length} chars) exceeds maximum allowed limit (${scopeResolution.maxAuthorizeUrlLength} chars). Split selected permissions into smaller profiles or groups.`,
+        code: 'OAUTH_SCOPE_LIMIT_EXCEEDED',
+        details: {
+          estimatedAuthorizeUrlLength: url.length,
+          maxAuthorizeUrlLength: scopeResolution.maxAuthorizeUrlLength,
+          scopeCount: scopeResolution.scopeCount,
+          scopeBytes: scopeResolution.scopeBytes,
+        },
+      },
+      400
+    );
+  }
+
   await recordAuditLog(c.env, {
     organizationId: auth.organizationId,
     actorUserId: auth.userId,
@@ -464,8 +594,12 @@ async function handleConnectRequest(c: Context<{ Bindings: WorkerEnv; Variables:
     ipAddress: ip,
     details: {
       authMethod: creds.authMethod,
+      source: effective.source,
+      profiles: scopeResolution.profileIds,
+      groups: scopeResolution.groupIds,
       features: scopeResolution.featureIds,
-      scopes: scopeResolution.scopes,
+      scopeCount: scopeResolution.scopeCount,
+      scopeBytes: scopeResolution.scopeBytes,
     },
   });
 
@@ -484,7 +618,14 @@ async function handleConnectRequest(c: Context<{ Bindings: WorkerEnv; Variables:
       redirectUri,
       scopes: scopeResolution.scopeString,
       scopeList: scopeResolution.scopes,
+      scopeCount: scopeResolution.scopeCount,
+      scopeBytes: scopeResolution.scopeBytes,
+      estimatedAuthorizeUrlLength: url.length,
+      maxAuthorizeUrlLength: scopeResolution.maxAuthorizeUrlLength,
+      profiles: scopeResolution.profileIds,
+      groups: scopeResolution.groupIds,
       features: scopeResolution.featureIds,
+      source: effective.source,
     });
   }
 
@@ -1599,6 +1740,330 @@ cloudflareIntegrationsRoutes.post(
       upstreamWarnings,
       connection: updated ? sanitizeConnectionForClient(updated) : null,
     });
+  }
+);
+
+cloudflareIntegrationsRoutes.get(
+  '/api/integrations/cloudflare/permissions/registry',
+  authMiddleware(),
+  requirePermission('accounts.read'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const redirectUri = resolveIntegrationRedirectUri(c);
+    const effective = await resolveEffectiveCloudflareOAuthScopes({
+      env: c.env,
+      organizationId: auth.organizationId,
+      userId: auth.userId,
+      redirectUri,
+      fallbackStrategy: 'default_profile',
+    });
+    return c.json(
+      buildPermissionRegistryPayload({
+        config: effective.config,
+        customProfiles: effective.customProfiles,
+        resolved: effective.resolved,
+      })
+    );
+  }
+);
+
+cloudflareIntegrationsRoutes.get(
+  '/api/integrations/cloudflare/permissions/config',
+  authMiddleware(),
+  requirePermission('accounts.read'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const redirectUri = resolveIntegrationRedirectUri(c);
+    const effective = await resolveEffectiveCloudflareOAuthScopes({
+      env: c.env,
+      organizationId: auth.organizationId,
+      userId: auth.userId,
+      redirectUri,
+      fallbackStrategy: 'default_profile',
+    });
+    return c.json({
+      source: effective.source,
+      activeConfig: effective.config,
+      resolution: effective.resolved,
+    });
+  }
+);
+
+cloudflareIntegrationsRoutes.put(
+  '/api/integrations/cloudflare/permissions/config',
+  authMiddleware(),
+  requireVerifiedEmail('sensitive'),
+  requirePermission('accounts.write'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const raw = await c.req.json().catch(() => null);
+    const parsed = permissionConfigBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid Cloudflare OAuth permission configuration', issues: parsed.error.flatten() }, 400);
+    }
+
+    try {
+      const saved = await saveActivePermissionConfig({
+        db: c.env.DB,
+        organizationId: auth.organizationId,
+        userId: auth.userId,
+        env: c.env,
+        activeProfileIds: parsed.data.activeProfileIds,
+        customProfileIds: parsed.data.customProfileIds,
+        selectedGroups: parsed.data.selectedGroups,
+        includedScopes: parsed.data.includedScopes,
+        excludedScopes: parsed.data.excludedScopes,
+        maxAuthorizeUrlLength: parsed.data.maxAuthorizeUrlLength,
+      });
+
+      await recordAuditLog(c.env, {
+        organizationId: auth.organizationId,
+        actorUserId: auth.userId,
+        action: 'cloudflare_integration.permissions_config_updated',
+        resourceType: 'cloudflare_oauth_permission_config',
+        resourceId: saved.config.id ?? undefined,
+        status: 'success',
+        ipAddress: getClientIp(c),
+        details: {
+          activeProfileIds: saved.config.activeProfileIds,
+          customProfileIds: saved.config.customProfileIds,
+          selectedGroups: saved.config.selectedGroups,
+          scopeCount: saved.resolved.scopeCount,
+          scopeBytes: saved.resolved.scopeBytes,
+        },
+      });
+
+      return c.json({
+        activeConfig: saved.config,
+        resolution: saved.resolved,
+      });
+    } catch (err) {
+      if (err instanceof CloudflareScopeAggregationError) {
+        return c.json({ error: err.message, code: err.code, details: err.details }, 400);
+      }
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Failed to save permission configuration' },
+        400
+      );
+    }
+  }
+);
+
+cloudflareIntegrationsRoutes.post(
+  '/api/integrations/cloudflare/permissions/preview',
+  authMiddleware(),
+  requirePermission('accounts.read'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const raw = await c.req.json().catch(() => null);
+    const parsed = permissionPreviewSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid preview request', issues: parsed.error.flatten() }, 400);
+    }
+
+    try {
+      const customProfiles = await listCustomPermissionProfiles(c.env.DB, auth.organizationId);
+      const selectedCustom = buildSelectedCustomProfileInputs(
+        customProfiles,
+        parsed.data.customProfileIds
+      );
+      const resolved = aggregateCloudflareOAuthScopes({
+        profileIds: parsed.data.activeProfileIds,
+        customProfiles: selectedCustom,
+        groupIds: parsed.data.selectedGroups,
+        featureIds: parsed.data.featureIds,
+        includedScopes: parsed.data.includedScopes,
+        excludedScopes: parsed.data.excludedScopes,
+        maxAuthorizeUrlLength: parsed.data.maxAuthorizeUrlLength,
+        fallbackToDefaultProfile: parsed.data.fallbackToDefaultProfile ?? false,
+        allowEmpty: parsed.data.allowEmpty ?? true,
+        clientId: c.env.CLOUDFLARE_OAUTH_CLIENT_ID || process.env.CLOUDFLARE_OAUTH_CLIENT_ID,
+        redirectUri: resolveIntegrationRedirectUri(c),
+      });
+      return c.json({ resolution: resolved });
+    } catch (err) {
+      if (err instanceof CloudflareScopeAggregationError) {
+        return c.json({ error: err.message, code: err.code, details: err.details }, 400);
+      }
+      return c.json({ error: err instanceof Error ? err.message : 'Preview aggregation failed' }, 400);
+    }
+  }
+);
+
+cloudflareIntegrationsRoutes.post(
+  '/api/integrations/cloudflare/permissions/profiles',
+  authMiddleware(),
+  requireVerifiedEmail('sensitive'),
+  requirePermission('accounts.write'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const raw = await c.req.json().catch(() => null);
+    const parsed = customProfileCreateSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid custom profile payload', issues: parsed.error.flatten() }, 400);
+    }
+
+    try {
+      const profile = await createCustomPermissionProfile({
+        db: c.env.DB,
+        organizationId: auth.organizationId,
+        userId: auth.userId,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        baseProfileIds: parsed.data.baseProfileIds,
+        selectedGroups: parsed.data.selectedGroups,
+        includedScopes: parsed.data.includedScopes,
+        excludedScopes: parsed.data.excludedScopes,
+      });
+
+      await recordAuditLog(c.env, {
+        organizationId: auth.organizationId,
+        actorUserId: auth.userId,
+        action: 'cloudflare_integration.permission_profile_created',
+        resourceType: 'cloudflare_oauth_permission_profile',
+        resourceId: profile.id,
+        status: 'success',
+        ipAddress: getClientIp(c),
+        details: { name: profile.name, scopeCount: profile.resolvedScopeCount },
+      });
+
+      return c.json({ profile }, 201);
+    } catch (err) {
+      if (err instanceof CloudflareScopeAggregationError) {
+        return c.json({ error: err.message, code: err.code, details: err.details }, 400);
+      }
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Failed to create permission profile' },
+        400
+      );
+    }
+  }
+);
+
+cloudflareIntegrationsRoutes.patch(
+  '/api/integrations/cloudflare/permissions/profiles/:id',
+  authMiddleware(),
+  requireVerifiedEmail('sensitive'),
+  requirePermission('accounts.write'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const profileId = c.req.param('id');
+    if (!profileId) {
+      return c.json({ error: 'Custom permission profile ID is required' }, 400);
+    }
+    const raw = await c.req.json().catch(() => null);
+    const parsed = customProfileUpdateSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid custom profile update payload', issues: parsed.error.flatten() }, 400);
+    }
+
+    try {
+      const profile = await updateCustomPermissionProfile({
+        db: c.env.DB,
+        organizationId: auth.organizationId,
+        profileId,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        baseProfileIds: parsed.data.baseProfileIds,
+        selectedGroups: parsed.data.selectedGroups,
+        includedScopes: parsed.data.includedScopes,
+        excludedScopes: parsed.data.excludedScopes,
+      });
+      if (!profile) {
+        return c.json({ error: 'Custom permission profile not found' }, 404);
+      }
+
+      await recordAuditLog(c.env, {
+        organizationId: auth.organizationId,
+        actorUserId: auth.userId,
+        action: 'cloudflare_integration.permission_profile_updated',
+        resourceType: 'cloudflare_oauth_permission_profile',
+        resourceId: profile.id,
+        status: 'success',
+        ipAddress: getClientIp(c),
+        details: { name: profile.name, scopeCount: profile.resolvedScopeCount },
+      });
+
+      return c.json({ profile });
+    } catch (err) {
+      if (err instanceof CloudflareScopeAggregationError) {
+        return c.json({ error: err.message, code: err.code, details: err.details }, 400);
+      }
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Failed to update permission profile' },
+        400
+      );
+    }
+  }
+);
+
+cloudflareIntegrationsRoutes.delete(
+  '/api/integrations/cloudflare/permissions/profiles/:id',
+  authMiddleware(),
+  requireVerifiedEmail('sensitive'),
+  requirePermission('accounts.write'),
+  async (c) => {
+    await ensureCloudflareIntegrationTables(c.env);
+    const auth = c.get('auth');
+    const profileId = c.req.param('id');
+    if (!profileId) {
+      return c.json({ error: 'Custom permission profile ID is required' }, 400);
+    }
+
+    const existing = await c.env.DB.prepare(
+      `SELECT id, name FROM cloudflare_oauth_permission_profiles WHERE id = ? AND organization_id = ?`
+    )
+      .bind(profileId, auth.organizationId)
+      .first<{ id: string; name: string }>();
+    if (!existing) {
+      return c.json({ error: 'Custom permission profile not found' }, 404);
+    }
+
+    await c.env.DB.prepare(
+      `DELETE FROM cloudflare_oauth_permission_profiles WHERE id = ? AND organization_id = ?`
+    )
+      .bind(profileId, auth.organizationId)
+      .run();
+
+    const affectedConfigs = await c.env.DB.prepare(
+      `SELECT id, custom_profile_ids_json FROM cloudflare_oauth_permission_configs WHERE organization_id = ?`
+    )
+      .bind(auth.organizationId)
+      .all<{ id: string; custom_profile_ids_json: string }>();
+
+    const scrubTimestamp = new Date().toISOString();
+    for (const cfgRow of affectedConfigs.results) {
+      const currentIds = safeJsonParseArray<string>(cfgRow.custom_profile_ids_json);
+      if (currentIds.includes(profileId)) {
+        const filteredIds = currentIds.filter((id) => id !== profileId);
+        await c.env.DB.prepare(
+          `UPDATE cloudflare_oauth_permission_configs
+           SET custom_profile_ids_json = ?, updated_by = ?, updated_at = ?
+           WHERE id = ? AND organization_id = ?`
+        )
+          .bind(JSON.stringify(filteredIds), auth.userId, scrubTimestamp, cfgRow.id, auth.organizationId)
+          .run();
+      }
+    }
+
+    await recordAuditLog(c.env, {
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      action: 'cloudflare_integration.permission_profile_deleted',
+      resourceType: 'cloudflare_oauth_permission_profile',
+      resourceId: profileId,
+      status: 'success',
+      ipAddress: getClientIp(c),
+      details: { name: existing.name },
+    });
+
+    return c.json({ success: true });
   }
 );
 

@@ -650,7 +650,7 @@ describe('Cloudflare OAuth 2.0 + PKCE Account Integration', () => {
       ctx.env
     );
     const connectJson = (await connectRes.json()) as { url: string; scopes: string };
-    expect(connectJson.scopes).toBe('openid profile email offline_access account:read');
+    expect(connectJson.scopes).toBe('account-settings.read memberships.read user-details.read');
     const state = new URL(connectJson.url).searchParams.get('state')!;
 
     await ctx.app.fetch(

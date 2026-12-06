@@ -27,8 +27,10 @@ import {
 import { setNoncedHtmlSecurityHeaders } from '../security-headers';
 import { getAllowedHosts, isHostAllowed, resolveCanonicalAppBaseUrl } from '../trusted-proxy';
 import {
+  CloudflareScopeAggregationError,
   probeAccountPermissions,
 } from '../../integrations/cloudflare';
+import { resolveEffectiveCloudflareOAuthScopes } from '../services/cloudflare-oauth-permissions';
 import {
   createBrokerClient,
   resolveInstallationCredentials,
@@ -75,6 +77,11 @@ const oauthStartSchema = z.object({
   redirectUri: z.string().url().optional(),
   selectAccounts: z.boolean().optional(),
   targetAccountId: z.string().uuid().optional(),
+  profiles: z.array(z.string()).optional(),
+  customProfileIds: z.array(z.string()).optional(),
+  groups: z.array(z.string()).optional(),
+  scopes: z.array(z.string()).optional(),
+  excludedScopes: z.array(z.string()).optional(),
 });
 
 const oauthConfirmSchema = z.object({
@@ -104,17 +111,43 @@ async function createOAuthAuthorizationFlow(
   c: Context<{ Bindings: WorkerEnv; Variables: AppVariables }>,
   auth: { organizationId: string; userId: string },
   explicitRedirectUri?: string,
-  options?: { selectAccounts?: boolean; targetAccountId?: string }
+  options?: {
+    selectAccounts?: boolean;
+    targetAccountId?: string;
+    profiles?: string[];
+    customProfileIds?: string[];
+    groups?: string[];
+    scopes?: string[];
+    excludedScopes?: string[];
+  }
 ): Promise<
   | { configured: false; redirectUri: string; scopes: string }
-  | { configured: true; url: string; redirectUri: string; scopes: string }
+  | {
+      configured: true;
+      url: string;
+      redirectUri: string;
+      scopes: string;
+      scopeCount: number;
+      scopeBytes: number;
+    }
 > {
   const clientId = c.env.CLOUDFLARE_OAUTH_CLIENT_ID || process.env.CLOUDFLARE_OAUTH_CLIENT_ID;
-  const scopes =
-    c.env.CLOUDFLARE_OAUTH_SCOPES ||
-    process.env.CLOUDFLARE_OAUTH_SCOPES ||
-    'openid profile email offline_access workers-platform.read workers-platform.write account:read';
   const redirectUri = getOAuthRedirectUri(c, explicitRedirectUri);
+  const effective = await resolveEffectiveCloudflareOAuthScopes({
+    env: c.env,
+    organizationId: auth.organizationId,
+    userId: auth.userId,
+    redirectUri,
+    fallbackStrategy: 'accounts_connect_default',
+    override: {
+      profileIds: options?.profiles,
+      customProfileIds: options?.customProfileIds,
+      groupIds: options?.groups,
+      includedScopes: options?.scopes,
+      excludedScopes: options?.excludedScopes,
+    },
+  });
+  const scopes = effective.resolved.scopeString;
 
   if (!clientId) {
     return { configured: false, redirectUri, scopes };
@@ -159,12 +192,25 @@ async function createOAuthAuthorizationFlow(
     code_challenge: pkce.codeChallenge,
     code_challenge_method: 'S256',
   });
+  const url = `${CLOUDFLARE_OAUTH_AUTH_URL}?${urlParams.toString()}`;
+  if (url.length > effective.resolved.maxAuthorizeUrlLength) {
+    throw new CloudflareScopeAggregationError(
+      'OAUTH_SCOPE_LIMIT_EXCEEDED',
+      `Generated Cloudflare authorize URL (${url.length} chars) exceeds maximum allowed limit (${effective.resolved.maxAuthorizeUrlLength} chars). Split selected scopes into smaller profiles or groups.`,
+      {
+        estimatedAuthorizeUrlLength: url.length,
+        maxAuthorizeUrlLength: effective.resolved.maxAuthorizeUrlLength,
+      }
+    );
+  }
 
   return {
     configured: true,
-    url: `${CLOUDFLARE_OAUTH_AUTH_URL}?${urlParams.toString()}`,
+    url,
     redirectUri,
     scopes,
+    scopeCount: effective.resolved.scopeCount,
+    scopeBytes: effective.resolved.scopeBytes,
   };
 }
 
@@ -606,18 +652,28 @@ accountRoutes.post('/api/accounts/bulk-import', authMiddleware(), requireVerifie
 });
 
 accountRoutes.get('/api/accounts/oauth/config', authMiddleware(), requirePermission('accounts.read'), async (c) => {
+  const auth = c.get('auth');
   const clientId = c.env.CLOUDFLARE_OAUTH_CLIENT_ID || process.env.CLOUDFLARE_OAUTH_CLIENT_ID;
   const clientSecret = c.env.CLOUDFLARE_OAUTH_CLIENT_SECRET || process.env.CLOUDFLARE_OAUTH_CLIENT_SECRET;
-  const scopes =
-    c.env.CLOUDFLARE_OAUTH_SCOPES ||
-    process.env.CLOUDFLARE_OAUTH_SCOPES ||
-    'openid profile email offline_access workers-platform.read workers-platform.write account:read';
+  const redirectUri = getOAuthRedirectUri(c);
+  const effective = await resolveEffectiveCloudflareOAuthScopes({
+    env: c.env,
+    organizationId: auth.organizationId,
+    userId: auth.userId,
+    redirectUri,
+    fallbackStrategy: 'accounts_connect_default',
+  });
 
   return c.json({
     configured: Boolean(clientId),
     authMethod: clientSecret ? 'pkce_confidential' : 'pkce_public',
-    redirectUri: getOAuthRedirectUri(c),
-    scopes,
+    redirectUri,
+    scopes: effective.resolved.scopeString,
+    scopeList: effective.resolved.scopes,
+    scopeCount: effective.resolved.scopeCount,
+    scopeBytes: effective.resolved.scopeBytes,
+    activeProfileIds: effective.config.activeProfileIds,
+    source: effective.source,
   });
 });
 
@@ -648,9 +704,17 @@ accountRoutes.post('/api/accounts/oauth/start', authMiddleware(), requireVerifie
       {
         selectAccounts: parsed.success ? parsed.data.selectAccounts : undefined,
         targetAccountId,
+        profiles: parsed.success ? parsed.data.profiles : undefined,
+        customProfileIds: parsed.success ? parsed.data.customProfileIds : undefined,
+        groups: parsed.success ? parsed.data.groups : undefined,
+        scopes: parsed.success ? parsed.data.scopes : undefined,
+        excludedScopes: parsed.success ? parsed.data.excludedScopes : undefined,
       }
     );
   } catch (err) {
+    if (err instanceof CloudflareScopeAggregationError) {
+      return c.json({ error: err.message, code: err.code, details: err.details }, 400);
+    }
     return c.json({ error: err instanceof Error ? err.message : 'Invalid OAuth redirectUri' }, 400);
   }
 
@@ -670,6 +734,8 @@ accountRoutes.post('/api/accounts/oauth/start', authMiddleware(), requireVerifie
     url: flow.url,
     redirectUri: flow.redirectUri,
     scopes: flow.scopes,
+    scopeCount: flow.scopeCount,
+    scopeBytes: flow.scopeBytes,
   });
 });
 

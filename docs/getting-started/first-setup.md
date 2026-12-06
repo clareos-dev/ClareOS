@@ -78,7 +78,7 @@ Add only the integrations you plan to use:
 
 | Feature | Env Vars Needed | Guide |
 | --- | --- | --- |
-| Cloudflare OAuth 2.0 | `CLOUDFLARE_OAUTH_CLIENT_ID`, `CLOUDFLARE_OAUTH_CLIENT_SECRET`, `CLOUDFLARE_OAUTH_SCOPES` | [Connect Cloudflare](../tutorials/connect-cloudflare.md) |
+| Cloudflare OAuth 2.0 | `CLOUDFLARE_OAUTH_CLIENT_ID`, `CLOUDFLARE_OAUTH_CLIENT_SECRET`, `CLOUDFLARE_OAUTH_DEFAULT_PROFILE` | [Connect Cloudflare](../tutorials/connect-cloudflare.md) |
 | Social SSO Login | `AUTH_GOOGLE_*`, `AUTH_GITHUB_*`, `AUTH_MICROSOFT_*` | [Authentication & SSO](../administration/authentication.md) |
 | GitHub Repo Integration | `GITHUB_INTEGRATION_CLIENT_ID`, `GITHUB_INTEGRATION_CLIENT_SECRET` | [Git Integration](../user-guide/git-integration.md) |
 | AI Assistant | `GEMINI_API_KEY` | [AI Features](../user-guide/ai-features.md) |

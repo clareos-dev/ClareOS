@@ -37,6 +37,7 @@ interface AccountsViewProps {
   userRole: Role;
   onRefresh: () => Promise<void>;
   onOpenDoc?: (docPath: string, anchor?: string | null) => void;
+  onOpenPermissions?: () => void;
 }
 
 function parseLabelsInput(raw: string): string[] {
@@ -84,7 +85,13 @@ function renderTokenHealthStatus(acct: CloudflareAccount) {
   );
 }
 
-export function AccountsView({ accounts, userRole, onRefresh, onOpenDoc }: AccountsViewProps) {
+export function AccountsView({
+  accounts,
+  userRole,
+  onRefresh,
+  onOpenDoc,
+  onOpenPermissions,
+}: AccountsViewProps) {
   const toast = useToast();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -726,6 +733,12 @@ export function AccountsView({ accounts, userRole, onRefresh, onOpenDoc }: Accou
               label="Account Guide"
               onClick={onOpenDoc ? () => onOpenDoc('tutorials/connect-cloudflare.md') : undefined}
             />
+            {onOpenPermissions && (
+              <Button variant="outline" size="md" onClick={onOpenPermissions}>
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>OAuth Permissions</span>
+              </Button>
+            )}
             {selectedIds.size > 0 && canModify && (
               <div className="flex items-center gap-2">
                 <Button
@@ -1331,6 +1344,10 @@ export function AccountsView({ accounts, userRole, onRefresh, onOpenDoc }: Accou
                 compact
                 onConnectionChanged={onRefresh}
                 onSuccessClose={() => setWizardOpen(false)}
+                onOpenPermissions={() => {
+                  setWizardOpen(false);
+                  onOpenPermissions?.();
+                }}
               />
               <div className="flex justify-end pt-2 border-t border-zinc-200 dark:border-zinc-800">
                 <Button variant="outline" size="md" onClick={() => setWizardOpen(false)}>

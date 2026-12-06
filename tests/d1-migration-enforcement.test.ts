@@ -148,12 +148,12 @@ describe('Production D1 Migration Deployment Enforcement', () => {
     });
 
     const pendingOut = parseWranglerD1MigrationsListOutput(
-      'Migrations to be applied:\n┌──────────────────────────────────────┐\n│ Name                                 │\n├──────────────────────────────────────┤\n│ 0036_phaseE_guided_installations.sql │\n│ 0037_phaseE_integrity_closeout.sql   │\n└──────────────────────────────────────┘'
+      'Migrations to be applied:\n┌──────────────────────────────────────────┐\n│ Name                                     │\n├──────────────────────────────────────────┤\n│ 0037_phaseE_integrity_closeout.sql       │\n│ 0038_cloudflare_oauth_permissions.sql    │\n└──────────────────────────────────────────┘'
     );
     expect(pendingOut.noPending).toBe(false);
     expect(pendingOut.pending).toEqual([
-      '0036_phaseE_guided_installations.sql',
       '0037_phaseE_integrity_closeout.sql',
+      '0038_cloudflare_oauth_permissions.sql',
     ]);
 
     expect(() => parseWranglerD1MigrationsListOutput('')).toThrow(/empty output/i);
@@ -162,7 +162,7 @@ describe('Production D1 Migration Deployment Enforcement', () => {
     // 1. Fails if remote `d1 migrations list` reports pending migrations
     const pendingCli: CliRunnerFn = () => ({
       status: 0,
-      stdout: 'Migrations to be applied:\n│ 0037_phaseE_integrity_closeout.sql │',
+      stdout: 'Migrations to be applied:\n│ 0038_cloudflare_oauth_permissions.sql │',
       stderr: '',
     });
     expect(() =>
@@ -172,7 +172,7 @@ describe('Production D1 Migration Deployment Enforcement', () => {
         resolvedConfigPath: null,
         runCli: pendingCli,
       })
-    ).toThrow(/pending migration\(s\): 0037_phaseE_integrity_closeout\.sql/);
+    ).toThrow(/pending migration\(s\): 0038_cloudflare_oauth_permissions\.sql/);
 
     // 2. Fails if `d1_migrations` is missing entries despite CLI text
     const missingRowCli: CliRunnerFn = (_cmd, args) => {
@@ -181,7 +181,7 @@ describe('Production D1 Migration Deployment Enforcement', () => {
       }
       return {
         status: 0,
-        stdout: JSON.stringify([{ results: REQUIRED_MIGRATIONS.slice(0, 36).map((name) => ({ name })) }]),
+        stdout: JSON.stringify([{ results: REQUIRED_MIGRATIONS.slice(0, 37).map((name) => ({ name })) }]),
         stderr: '',
       };
     };
@@ -192,7 +192,7 @@ describe('Production D1 Migration Deployment Enforcement', () => {
         resolvedConfigPath: null,
         runCli: missingRowCli,
       })
-    ).toThrow(/missing 1 required migration\(s\): 0037_phaseE_integrity_closeout\.sql/);
+    ).toThrow(/missing 1 required migration\(s\): 0038_cloudflare_oauth_permissions\.sql/);
 
     // 3. Fails if `_wm_migrations` contains a failed row
     const failedWmCli: CliRunnerFn = (_cmd, args) => {
@@ -218,7 +218,7 @@ describe('Production D1 Migration Deployment Enforcement', () => {
       })
     ).toThrow(/1 failed migration record/);
 
-    // 4. Succeeds when all 37 migrations are applied and 0 failed rows exist
+    // 4. Succeeds when all 38 migrations are applied and 0 failed rows exist
     const healthyCli: CliRunnerFn = (_cmd, args) => {
       if (args.includes('list')) {
         return { status: 0, stdout: '✅ No migrations to apply!', stderr: '' };

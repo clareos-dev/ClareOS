@@ -50,7 +50,7 @@ describe('D1 Schema Readiness, Migration Tracking & Registration Flow', () => {
 
     expect(diskFiles).toEqual([...REQUIRED_MIGRATIONS]);
     expect(diskFiles[0]).toBe('0001_initial.sql');
-    expect(diskFiles[diskFiles.length - 1]).toBe('0037_phaseE_integrity_closeout.sql');
+    expect(diskFiles[diskFiles.length - 1]).toBe('0038_cloudflare_oauth_permissions.sql');
 
     const wranglerToml = fs.readFileSync(path.resolve(root, 'wrangler.toml'), 'utf8');
     expect(wranglerToml).toMatch(/^main\s*=\s*"src\/worker\/cloudflare-entry\.ts"/m);
@@ -147,7 +147,7 @@ describe('D1 Schema Readiness, Migration Tracking & Registration Flow', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = createWranglerEntryEnv(db, path.join(tmpDir, 'r2'));
 
-    // Simulate Wrangler `d1_migrations` table with only 0001..0024 applied (missing 0025..0037)
+    // Simulate Wrangler `d1_migrations` table with only 0001..0024 applied (missing 0025..0038)
     db.raw.exec(
       `CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`
     );
@@ -172,7 +172,7 @@ describe('D1 Schema Readiness, Migration Tracking & Registration Flow', () => {
       )
       .run(now, now);
 
-    // 1. Migration status reports exact pending migrations (0025..0037)
+    // 1. Migration status reports exact pending migrations (0025..0038)
     const partialStatus = await getSchemaMigrationStatus(db);
     expect(partialStatus.applied.length).toBe(partialSplit);
     expect(partialStatus.missing).toEqual(REQUIRED_MIGRATIONS.slice(partialSplit));
@@ -217,7 +217,7 @@ describe('D1 Schema Readiness, Migration Tracking & Registration Flow', () => {
       error: 'Database schema is not initialized or migrations are pending. Apply D1 migrations and retry.',
     });
 
-    // 3. Apply remaining pending migrations (0025..0037) into Wrangler's d1_migrations table (still no _wm_migrations)
+    // 3. Apply remaining pending migrations (0025..0038) into Wrangler's d1_migrations table (still no _wm_migrations)
     for (const file of REQUIRED_MIGRATIONS.slice(partialSplit)) {
       db.raw.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
       db.raw.prepare(`INSERT INTO d1_migrations (name) VALUES (?)`).run(file);

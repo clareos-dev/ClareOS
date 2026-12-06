@@ -5,6 +5,7 @@ import {
   Cloud,
   Copy,
   ExternalLink,
+  KeyRound,
   Link2Off,
   Lock,
   RefreshCw,
@@ -29,6 +30,7 @@ interface CloudflareOAuthPanelProps {
   compact?: boolean;
   onConnectionChanged?: () => Promise<void> | void;
   onSuccessClose?: () => void;
+  onOpenPermissions?: () => void;
 }
 
 export function CloudflareOAuthPanel({
@@ -36,12 +38,14 @@ export function CloudflareOAuthPanel({
   compact = false,
   onConnectionChanged,
   onSuccessClose,
+  onOpenPermissions,
 }: CloudflareOAuthPanelProps) {
   const toast = useToast();
   const [status, setStatus] = useState<CloudflareIntegrationStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [userModifiedFeatures, setUserModifiedFeatures] = useState(false);
   const [selectedFeatures, setSelectedFeatures] = useState<Set<CloudflareOAuthFeatureId>>(
     new Set(['account_identity', 'workers_read'])
   );
@@ -149,6 +153,7 @@ export function CloudflareOAuthPanel({
 
   const toggleFeature = (id: CloudflareOAuthFeatureId, required: boolean) => {
     if (required) return;
+    setUserModifiedFeatures(true);
     setSelectedFeatures((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -170,11 +175,18 @@ export function CloudflareOAuthPanel({
     setFeedback(null);
     setFallbackAuthUrl(null);
 
-    const featuresList = options?.featuresOverride ?? Array.from(selectedFeatures);
     const params = new URLSearchParams({
       mode: 'json',
-      features: featuresList.join(','),
     });
+    const useSavedD1PermissionConfig =
+      !options?.featuresOverride &&
+      !userModifiedFeatures &&
+      Boolean(status?.activePermissionSummary && !status.activePermissionSummary.isDefault);
+
+    if (!useSavedD1PermissionConfig) {
+      const featuresList = options?.featuresOverride ?? Array.from(selectedFeatures);
+      params.set('features', featuresList.join(','));
+    }
     if (options?.connectionId) {
       params.set('connectionId', options.connectionId);
     }
@@ -503,12 +515,44 @@ export function CloudflareOAuthPanel({
         </div>
       )}
 
+      {/* Active D1 Permission Profile Summary + Full 384-Scope Manager Link */}
+      {status?.activePermissionSummary && (
+        <Card variant="compact" padding="sm" className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-medium text-zinc-950 dark:text-zinc-50">
+              <KeyRound className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" aria-hidden="true" />
+              <span>
+                Active OAuth Permission Profile:{' '}
+                <span className="font-mono">
+                  {status.activePermissionSummary.activeProfileIds.length > 0
+                    ? status.activePermissionSummary.activeProfileIds.join(' + ')
+                    : 'Custom Scope Set'}
+                </span>
+              </span>
+            </div>
+            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
+              {status.activePermissionSummary.scopeCount} canonical scope(s) ·{' '}
+              {status.activePermissionSummary.scopeBytes} bytes
+              {!status.activePermissionSummary.isDefault && !userModifiedFeatures
+                ? ' · Saved D1 config will be used on Connect'
+                : ''}
+            </div>
+          </div>
+          {onOpenPermissions && (
+            <Button type="button" variant="outline" size="xs" onClick={onOpenPermissions}>
+              <KeyRound className="w-3 h-3" aria-hidden="true" />
+              <span>Manage 384 Scopes</span>
+            </Button>
+          )}
+        </Card>
+      )}
+
       {/* Feature / Least-Privilege Scope Selection */}
       {status && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-zinc-950 dark:text-zinc-50">
-              Feature Permissions (Least Privilege)
+              Quick Feature Permissions (Least Privilege)
             </span>
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
               {requestedScopesPreview.length} scope(s) selected

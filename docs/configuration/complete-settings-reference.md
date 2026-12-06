@@ -170,16 +170,16 @@ This reference documents every verified runtime variable, Cloudflare binding, or
 
 ## 3. OAuth, SSO, Git & AI Integration Settings
 
-### `CLOUDFLARE_OAUTH_CLIENT_ID`, `CLOUDFLARE_OAUTH_CLIENT_SECRET`, `CLOUDFLARE_OAUTH_SCOPES`
-- **Location**: `.env` / Worker Secrets (`ID`, `SECRET`) + `wrangler.toml` `[vars]` (`SCOPES`).
-- **Exact Purpose**: Configures Cloudflare Account OAuth 2.0 (Authorization Code + PKCE) for connecting managed Cloudflare accounts without manually pasting API tokens.
-- **Plain-Language Explanation**: Powers the **Connect via Cloudflare OAuth** tab in **Cloudflare Accounts**. Redirects to Cloudflare (`https://dash.cloudflare.com/oauth2/auth`) with callback `<APP_URL>/api/accounts/oauth/callback`.
-- **Accepted Values / Format**: Registered Cloudflare OAuth Client ID & Secret; space-separated scope string.
-- **Default Value**: ID/Secret empty; `CLOUDFLARE_OAUTH_SCOPES` defaults to `"openid profile email offline_access workers-platform.read workers-platform.write account:read"`.
-- **Example**: `CLOUDFLARE_OAUTH_SCOPES="openid profile email offline_access workers-platform.read workers-platform.write account:read"`
-- **When to Use / Change**: When operators prefer browser OAuth consent + automatic token refresh over scoped API tokens.
-- **Risks & Impact**: Missing/narrow scopes prevent D1/R2/KV or Worker uploads; mismatched Redirect URI causes Cloudflare to reject the callback.
-- **Related Settings**: `APP_URL`, Settings page **Authorized Redirect URI**.
+### `CLOUDFLARE_OAUTH_CLIENT_ID`, `CLOUDFLARE_OAUTH_CLIENT_SECRET`, `CLOUDFLARE_OAUTH_DEFAULT_PROFILE`
+- **Location**: `.env` / Worker Secrets (`ID`, `SECRET`) + `wrangler.toml` `[vars]` (`CLOUDFLARE_OAUTH_DEFAULT_PROFILE`); user/org scope selections stored in D1 (`cloudflare_oauth_permission_configs`, `cloudflare_oauth_permission_profiles`).
+- **Exact Purpose**: Configures Cloudflare Account OAuth 2.0 (Authorization Code + PKCE `S256`) client credentials and default built-in permission profile for connecting managed Cloudflare accounts across any combination of Cloudflare's 384 canonical OAuth permission scopes.
+- **Plain-Language Explanation**: Powers **OAuth Permissions** (`CloudflarePermissionsView`) and the **Connect via Cloudflare OAuth** flow. Static definitions for all 384 canonical scopes, 10 product groups, and 7 built-in profiles (`basic_account_management`, `dns_manager`, `developer_platform`, `security_manager`, `network_manager`, `analytics_manager`, `full_cloudflare_management`) live in code, while selected profiles, group toggles, custom organization profiles, and scope overrides live in D1 rather than oversized Worker `plain_text` bindings. (`CLOUDFLARE_OAUTH_SCOPES` is deprecated and capped at 2048 bytes / canonical scopes only.)
+- **Accepted Values / Format**: Registered Cloudflare OAuth Client ID & optional Secret; built-in profile ID for `CLOUDFLARE_OAUTH_DEFAULT_PROFILE`.
+- **Default Value**: ID/Secret empty; `CLOUDFLARE_OAUTH_DEFAULT_PROFILE` defaults to `"basic_account_management"` (8 canonical scopes).
+- **Example**: `CLOUDFLARE_OAUTH_DEFAULT_PROFILE="basic_account_management"`
+- **When to Use / Change**: Set `CLOUDFLARE_OAUTH_DEFAULT_PROFILE` to define the baseline fallback when a user has not saved custom permissions in D1, or use **OAuth Permissions** in the sidebar to customize any of the 384 scopes.
+- **Risks & Impact**: Do not inject unsupported OIDC/offline strings (`openid`, `profile`, `email`, `offline_access`) into scope requests; oversized URL configurations are rejected with `OAUTH_SCOPE_LIMIT_EXCEEDED` instead of silently truncating scopes.
+- **Related Settings**: `APP_URL`, `CLOUDFLARE_OAUTH_REDIRECT_URI`, **OAuth Permissions** (`cloudflare_permissions`).
 
 ### `AUTH_GOOGLE_*`, `AUTH_GITHUB_*`, `AUTH_MICROSOFT_*` (Domain A User Login SSO)
 - **Location**: `.env` or Cloudflare Worker Secrets (`AUTH_GOOGLE_CLIENT_ID`/`SECRET`, `AUTH_GITHUB_CLIENT_ID`/`SECRET`, `AUTH_MICROSOFT_CLIENT_ID`/`SECRET`).

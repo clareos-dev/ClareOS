@@ -854,12 +854,15 @@ describe('Production Deployment, Cloudflare Infrastructure, Migrations & Securit
       validatePostMigrationSchemaState({
         tables: [...REQUIRED_CORE_APPLICATION_TABLES],
         migrationHistoryOutput: JSON.stringify([
-          { success: true, results: REQUIRED_MIGRATIONS.slice(0, 35).map((name) => ({ name })) },
+          {
+            success: true,
+            results: REQUIRED_MIGRATIONS.slice(0, REQUIRED_MIGRATIONS.length - 2).map((name) => ({ name })),
+          },
         ]),
       })
     ).toThrow(/2 pending migration/i);
 
-    // Full schema & 37/37 migrations -> unlocks Worker deploy
+    // Full schema & all required migrations -> unlocks Worker deploy
     expect(
       validatePostMigrationSchemaState({
         tables: [...REQUIRED_CORE_APPLICATION_TABLES],
@@ -1110,7 +1113,7 @@ describe('Production Deployment, Cloudflare Infrastructure, Migrations & Securit
         env: { CLAREOS_STAGE5_PROOF_FILE: proofPath, CLAREOS_STAGE5_PROOF_TOKEN: token },
         nowMs: now,
       })
-    ).toThrow(/36\/37/);
+    ).toThrow(new RegExp(`${REQUIRED_MIGRATIONS.length - 1}/${REQUIRED_MIGRATIONS.length}`));
   });
 
   it('enforces main-branch isolation for Workers Builds and GitHub Actions without legacy custom approval flags', () => {

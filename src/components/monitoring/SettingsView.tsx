@@ -21,6 +21,7 @@ interface SettingsViewProps {
   onToggleTheme: () => void;
   onOrganizationUpdated?: () => Promise<void>;
   onOpenDoc?: (docPath: string, anchor?: string | null) => void;
+  onOpenPermissions?: () => void;
 }
 
 interface AiQuotaStatus {
@@ -43,6 +44,7 @@ export function SettingsView({
   onToggleTheme,
   onOrganizationUpdated,
   onOpenDoc,
+  onOpenPermissions,
 }: SettingsViewProps) {
   const toast = useToast();
   const baseId = useId();
@@ -223,6 +225,7 @@ export function SettingsView({
           <CloudflareOAuthPanel
             canManage={canManageAccounts}
             onConnectionChanged={onOrganizationUpdated}
+            onOpenPermissions={onOpenPermissions}
           />
         </div>
       </SectionCard>

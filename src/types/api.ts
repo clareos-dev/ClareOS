@@ -224,6 +224,139 @@ export interface CloudflareOAuthConnection {
   updatedAt: string;
 }
 
+export type CloudflarePermissionGroupId =
+  | 'account_identity'
+  | 'dns_domains'
+  | 'workers_compute'
+  | 'network_connectivity'
+  | 'security_zero_trust'
+  | 'analytics_observability'
+  | 'storage_data'
+  | 'media_communications'
+  | 'developer_platform_ai'
+  | 'advanced_specialized';
+
+export type CloudflareScopeAccessCategory = 'read' | 'write' | 'admin';
+
+export interface CloudflareCanonicalScope {
+  scope: string;
+  groupId: CloudflarePermissionGroupId;
+  group: string;
+  service: string;
+  secondaryServices?: string[];
+  description: string;
+  accessType: string;
+  enabled: boolean;
+}
+
+export interface CloudflarePermissionGroupSummary {
+  id: CloudflarePermissionGroupId;
+  name: string;
+  description: string;
+  sortOrder: number;
+  totalCount: number;
+  selectedCount: number;
+  readCount: number;
+  writeCount: number;
+  adminCount: number;
+  scopeBytes: number;
+}
+
+export interface CloudflareBuiltInProfile {
+  id: string;
+  name: string;
+  description: string;
+  isFullAccess: boolean;
+  recommendedFor: string;
+  groupIds: CloudflarePermissionGroupId[];
+  scopes: string[];
+  scopeCount: number;
+  scopeBytes: number;
+}
+
+export interface CloudflareCustomPermissionProfile {
+  id: string;
+  organizationId: string;
+  createdBy: string | null;
+  name: string;
+  slug: string;
+  description: string;
+  baseProfileIds: string[];
+  selectedGroups: CloudflarePermissionGroupId[];
+  includedScopes: string[];
+  excludedScopes: string[];
+  resolvedScopeCount: number;
+  resolvedScopeBytes: number;
+  resolvedScopes: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudflareActivePermissionConfig {
+  id: string | null;
+  organizationId: string;
+  userId: string;
+  isDefault: boolean;
+  defaultProfileId: string;
+  activeProfileIds: string[];
+  customProfileIds: string[];
+  selectedGroups: CloudflarePermissionGroupId[];
+  includedScopes: string[];
+  excludedScopes: string[];
+  maxAuthorizeUrlLength: number;
+  updatedAt: string | null;
+}
+
+export interface CloudflareScopeGroupBreakdownEntry {
+  groupId: CloudflarePermissionGroupId;
+  name: string;
+  totalCount: number;
+  selectedCount: number;
+  readCount: number;
+  writeCount: number;
+  adminCount: number;
+  scopeBytes: number;
+}
+
+export interface CloudflareScopeResolutionResult {
+  scopes: string[];
+  scopeString: string;
+  scopeCount: number;
+  scopeBytes: number;
+  maxScopeBytes: number;
+  estimatedAuthorizeUrlLength: number;
+  maxAuthorizeUrlLength: number;
+  profileIds: string[];
+  groupIds: CloudflarePermissionGroupId[];
+  featureIds: CloudflareOAuthFeatureId[];
+  groupBreakdown: CloudflareScopeGroupBreakdownEntry[];
+}
+
+export interface CloudflarePermissionRegistryResponse {
+  totalCanonicalScopes: number;
+  groups: CloudflarePermissionGroupSummary[];
+  scopes: CloudflareCanonicalScope[];
+  builtInProfiles: CloudflareBuiltInProfile[];
+  customProfiles: CloudflareCustomPermissionProfile[];
+  activeConfig: CloudflareActivePermissionConfig;
+  resolution: CloudflareScopeResolutionResult;
+}
+
+export interface CloudflareActivePermissionSummary {
+  source: 'request_override' | 'd1_config' | 'default_profile';
+  isDefault: boolean;
+  defaultProfileId: string;
+  activeProfileIds: string[];
+  customProfileIds: string[];
+  selectedGroups: string[];
+  profileIds: string[];
+  groupIds: string[];
+  scopeCount: number;
+  scopeBytes: number;
+  estimatedAuthorizeUrlLength: number;
+  maxAuthorizeUrlLength: number;
+}
+
 export interface CloudflareIntegrationStatus {
   configured: boolean;
   clientIdConfigured: boolean;
@@ -242,6 +375,7 @@ export interface CloudflareIntegrationStatus {
   featureCatalog: CloudflareOAuthFeature[];
   defaultFeatures: CloudflareOAuthFeatureId[];
   defaultScopes: string[];
+  activePermissionSummary?: CloudflareActivePermissionSummary;
   connections: CloudflareOAuthConnection[];
   activeConnection: CloudflareOAuthConnection | null;
 }

@@ -49,7 +49,7 @@ cp .env.example .env
 No separate database command is needed for local development. When `bun run dev` or `bun run start` runs `server.ts`, it automatically:
 
 1. Creates `.data/worker-manager.db` (`LocalD1Database`), `.data/local-kv.db` (`LocalKVNamespace`), `.data/local-queue.db` (`LocalQueue`), and `.data/r2/` (`LocalR2Bucket`).
-2. Executes all SQL migrations in `migrations/` (`0001_initial.sql` through `0037_phaseE_integrity_closeout.sql`) in order.
+2. Executes all SQL migrations in `migrations/` (`0001_initial.sql` through `0038_cloudflare_oauth_permissions.sql`) in order.
 
 ### Remote Cloudflare D1 & Cloudflare Workers Builds
 

@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import {
+  isBuiltInPermissionProfileId,
+  CLOUDFLARE_SCOPE_SET,
+} from '../../src/integrations/cloudflare/oauth';
 import { redactSecrets, validateEncryptionKeyMaterial } from '../../src/worker/crypto';
 import {
   type DeployEnvironment,
@@ -445,6 +449,19 @@ export const CONFIG_MANIFEST: readonly ConfigManifestEntry[] = [
     description: 'Optional explicit override for Cloudflare OAuth callback URI.',
   },
   {
+    workerBindingName: 'CLOUDFLARE_OAUTH_DEFAULT_PROFILE',
+    githubSourceNames: ['CLOUDFLARE_OAUTH_DEFAULT_PROFILE'],
+    githubSourceKind: 'var',
+    classification: 'var',
+    requirement: 'optional',
+    hostedSupported: true,
+    selfHostedSupported: true,
+    syncScope: 'hosted_and_self_hosted',
+    immutableOnRebuild: false,
+    description:
+      'Default built-in Cloudflare OAuth permission profile ID when no D1 permission configuration is saved (full 384-scope catalog and selections live in D1).',
+  },
+  {
     workerBindingName: 'CLOUDFLARE_OAUTH_SCOPES',
     githubSourceNames: ['CLOUDFLARE_OAUTH_SCOPES'],
     githubSourceKind: 'var',
@@ -454,7 +471,8 @@ export const CONFIG_MANIFEST: readonly ConfigManifestEntry[] = [
     selfHostedSupported: true,
     syncScope: 'hosted_and_self_hosted',
     immutableOnRebuild: false,
-    description: 'Cloudflare OAuth requested scopes.',
+    description:
+      'Deprecated legacy binding. Cloudflare OAuth scope configurations must be managed via ClareOS D1 Permissions Manager rather than large Worker plain_text bindings.',
   },
   {
     workerBindingName: 'CF_ACCESS_ENABLED',
@@ -1040,6 +1058,32 @@ export function validateConfigEntryValue(
         };
       }
       return { valid: true, normalizedValue: parsed.toString() };
+    }
+    case 'CLOUDFLARE_OAUTH_DEFAULT_PROFILE': {
+      if (!isBuiltInPermissionProfileId(trimmed)) {
+        return {
+          valid: false,
+          error: `[${env}] CLOUDFLARE_OAUTH_DEFAULT_PROFILE "${trimmed}" is not a valid built-in profile ID.`,
+        };
+      }
+      return { valid: true, normalizedValue: trimmed };
+    }
+    case 'CLOUDFLARE_OAUTH_SCOPES': {
+      if (new TextEncoder().encode(trimmed).length > 2048) {
+        return {
+          valid: false,
+          error: `[${env}] CLOUDFLARE_OAUTH_SCOPES exceeds Worker plain_text size limits (>2048 bytes). Store multi-scope configurations in D1 via ClareOS Cloudflare OAuth Permissions Manager instead.`,
+        };
+      }
+      const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+      const invalid = tokens.filter((t) => !CLOUDFLARE_SCOPE_SET.has(t));
+      if (invalid.length > 0) {
+        return {
+          valid: false,
+          error: `[${env}] CLOUDFLARE_OAUTH_SCOPES contains unsupported or non-canonical scope(s): ${invalid.slice(0, 5).join(', ')}. Use canonical scopes in D1 Permissions Manager.`,
+        };
+      }
+      return { valid: true, normalizedValue: tokens.join(' ') };
     }
     case 'EMAIL_FROM': {
       if (/[\r\n]/.test(trimmed)) {

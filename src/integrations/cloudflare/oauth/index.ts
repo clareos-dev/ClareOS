@@ -7,6 +7,17 @@ import {
 } from '../../../worker/cloudflare-api';
 import { createLegacyCloudflareClient } from '../client';
 import type { WorkerEnv } from '../../../worker/types';
+import {
+  CloudflareScopeAggregationError,
+  DEFAULT_MAX_AUTHORIZE_URL_LENGTH,
+  aggregateCloudflareOAuthScopes,
+} from './aggregator';
+import {
+  CLOUDFLARE_OAUTH_FEATURES,
+  DEFAULT_CLOUDFLARE_PERMISSION_PROFILE_ID,
+  type CloudflareOAuthFeatureId,
+} from './profiles';
+import { CLOUDFLARE_SCOPE_SET } from './registry';
 
 export {
   CLOUDFLARE_OAUTH_AUTH_URL,
@@ -16,6 +27,11 @@ export {
   CLOUDFLARE_OAUTH_USERINFO_URL,
 };
 
+export * from './groups';
+export * from './registry';
+export * from './profiles';
+export * from './aggregator';
+
 export interface CloudflareOAuthFlowConfig {
   clientId: string;
   clientSecret?: string;
@@ -23,92 +39,7 @@ export interface CloudflareOAuthFlowConfig {
   scopes: string;
 }
 
-export type CloudflareOAuthFeatureId =
-  | 'account_identity'
-  | 'zones_read'
-  | 'dns_edit'
-  | 'workers_read'
-  | 'workers_write'
-  | 'analytics_read';
-
-export interface CloudflareOAuthFeatureDefinition {
-  id: CloudflareOAuthFeatureId;
-  label: string;
-  description: string;
-  required: boolean;
-  defaultSelected: boolean;
-  scopes: readonly string[];
-  highRisk: boolean;
-}
-
-export const CLOUDFLARE_REQUIRED_BASELINE_SCOPES = [
-  'openid',
-  'profile',
-  'email',
-  'offline_access',
-  'account:read',
-] as const;
-
-export const CLOUDFLARE_OAUTH_FEATURES: readonly CloudflareOAuthFeatureDefinition[] = [
-  {
-    id: 'account_identity',
-    label: 'Account Discovery & Identity',
-    description: 'Read authorized Cloudflare account list, OpenID profile, and refresh tokens.',
-    required: true,
-    defaultSelected: true,
-    scopes: CLOUDFLARE_REQUIRED_BASELINE_SCOPES,
-    highRisk: false,
-  },
-  {
-    id: 'zones_read',
-    label: 'Zones & Domains Read',
-    description: 'Inspect domains and DNS zones inside authorized Cloudflare accounts.',
-    required: false,
-    defaultSelected: false,
-    scopes: ['zone:read'],
-    highRisk: false,
-  },
-  {
-    id: 'dns_edit',
-    label: 'DNS Records Management',
-    description: 'Create and update DNS records for Worker proxy custom hostnames.',
-    required: false,
-    defaultSelected: false,
-    scopes: ['zone:read', 'dns_records:edit'],
-    highRisk: true,
-  },
-  {
-    id: 'workers_read',
-    label: 'Workers Inventory & Read',
-    description: 'List deployed Workers scripts, bindings, and configuration metadata.',
-    required: false,
-    defaultSelected: true,
-    scopes: ['workers-platform.read'],
-    highRisk: false,
-  },
-  {
-    id: 'workers_write',
-    label: 'Workers Deployment & Management',
-    description: 'Deploy Worker scripts, routes, versions, and environment bindings.',
-    required: false,
-    defaultSelected: false,
-    scopes: ['workers-platform.read', 'workers-platform.write'],
-    highRisk: true,
-  },
-  {
-    id: 'analytics_read',
-    label: 'Analytics & Telemetry Read',
-    description: 'Read account and Worker analytics metrics for observability dashboards.',
-    required: false,
-    defaultSelected: false,
-    scopes: ['analytics:read'],
-    highRisk: false,
-  },
-] as const;
-
-export const ALLOWED_CLOUDFLARE_OAUTH_SCOPES = new Set<string>(
-  CLOUDFLARE_OAUTH_FEATURES.flatMap((feature) => feature.scopes)
-);
+export const ALLOWED_CLOUDFLARE_OAUTH_SCOPES = CLOUDFLARE_SCOPE_SET;
 
 export function parseScopeString(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -122,67 +53,60 @@ export function parseScopeString(raw: string | null | undefined): string[] {
   );
 }
 
+/**
+ * Resolves Cloudflare OAuth scopes strictly via the canonical scope aggregation engine.
+ * Never auto-injects unsupported OIDC/offline scopes (openid, profile, email, offline_access).
+ */
 export function resolveCloudflareFeatureScopes(input?: {
   featureIds?: string[];
   extraScopes?: string[];
-  configuredDefaultScopes?: string;
+  profileIds?: string[];
+  groupIds?: string[];
+  excludedScopes?: string[];
+  defaultProfileId?: string;
+  maxAuthorizeUrlLength?: number;
+  clientId?: string;
+  redirectUri?: string;
 }): {
   featureIds: CloudflareOAuthFeatureId[];
   scopes: string[];
   scopeString: string;
+  scopeCount: number;
+  scopeBytes: number;
+  estimatedAuthorizeUrlLength: number;
 } {
-  const selectedFeatures = new Set<CloudflareOAuthFeatureId>(['account_identity']);
+  const hasExplicitFeatures = Boolean(input?.featureIds && input.featureIds.length > 0);
+  const hasExplicitProfilesOrGroups = Boolean(
+    (input?.profileIds && input.profileIds.length > 0) ||
+      (input?.groupIds && input.groupIds.length > 0) ||
+      (input?.extraScopes && input.extraScopes.length > 0)
+  );
 
-  if (input?.featureIds && input.featureIds.length > 0) {
-    for (const rawId of input.featureIds) {
-      const match = CLOUDFLARE_OAUTH_FEATURES.find((f) => f.id === rawId);
-      if (match) {
-        selectedFeatures.add(match.id);
-      }
-    }
-  } else {
-    // Least-privilege default: only features marked defaultSelected (account_identity + workers_read)
-    for (const feature of CLOUDFLARE_OAUTH_FEATURES) {
-      if (feature.required || feature.defaultSelected) {
-        selectedFeatures.add(feature.id);
-      }
-    }
-  }
+  const effectiveFeatureIds = hasExplicitFeatures
+    ? input!.featureIds
+    : hasExplicitProfilesOrGroups
+      ? undefined
+      : CLOUDFLARE_OAUTH_FEATURES.filter((f) => f.required || f.defaultSelected).map((f) => f.id);
 
-  const scopes = new Set<string>(CLOUDFLARE_REQUIRED_BASELINE_SCOPES);
-  for (const feature of CLOUDFLARE_OAUTH_FEATURES) {
-    if (selectedFeatures.has(feature.id)) {
-      for (const scope of feature.scopes) {
-        scopes.add(scope);
-      }
-    }
-  }
-
-  if (input?.extraScopes && input.extraScopes.length > 0) {
-    for (const scope of input.extraScopes) {
-      const cleaned = scope.trim();
-      if (cleaned && ALLOWED_CLOUDFLARE_OAUTH_SCOPES.has(cleaned)) {
-        scopes.add(cleaned);
-      }
-    }
-  } else if (
-    (!input?.featureIds || input.featureIds.length === 0) &&
-    input?.configuredDefaultScopes
-  ) {
-    for (const scope of parseScopeString(input.configuredDefaultScopes)) {
-      if (ALLOWED_CLOUDFLARE_OAUTH_SCOPES.has(scope)) {
-        scopes.add(scope);
-      }
-    }
-  }
-
-  const orderedFeatures = CLOUDFLARE_OAUTH_FEATURES.filter((f) => selectedFeatures.has(f.id)).map((f) => f.id);
-  const scopeList = Array.from(scopes);
+  const aggregated = aggregateCloudflareOAuthScopes({
+    profileIds: input?.profileIds,
+    groupIds: input?.groupIds,
+    featureIds: effectiveFeatureIds,
+    includedScopes: input?.extraScopes,
+    excludedScopes: input?.excludedScopes,
+    defaultProfileId: input?.defaultProfileId || DEFAULT_CLOUDFLARE_PERMISSION_PROFILE_ID,
+    maxAuthorizeUrlLength: input?.maxAuthorizeUrlLength,
+    clientId: input?.clientId,
+    redirectUri: input?.redirectUri,
+  });
 
   return {
-    featureIds: orderedFeatures,
-    scopes: scopeList,
-    scopeString: scopeList.join(' '),
+    featureIds: aggregated.featureIds,
+    scopes: aggregated.scopes,
+    scopeString: aggregated.scopeString,
+    scopeCount: aggregated.scopeCount,
+    scopeBytes: aggregated.scopeBytes,
+    estimatedAuthorizeUrlLength: aggregated.estimatedAuthorizeUrlLength,
   };
 }
 
@@ -201,15 +125,19 @@ export function evaluateGrantedFeatureAccess(grantedScopesInput: string | string
   }> = [];
 
   for (const feature of CLOUDFLARE_OAUTH_FEATURES) {
-    const missingScopes = feature.scopes.filter((s) => !grantedSet.has(s));
-    if (missingScopes.length === 0) {
+    const missingCanonical = feature.scopes.filter((s) => !grantedSet.has(s));
+    const satisfiedByLegacy =
+      Boolean(feature.legacyAcceptedScopes?.length) &&
+      feature.legacyAcceptedScopes!.every((legacyScope) => grantedSet.has(legacyScope));
+
+    if (missingCanonical.length === 0 || satisfiedByLegacy) {
       grantedFeatures.push(feature.id);
     } else {
       missingFeatures.push({
         id: feature.id,
         label: feature.label,
         description: feature.description,
-        missingScopes,
+        missingScopes: missingCanonical,
         requiredScopes: [...feature.scopes],
       });
     }
@@ -228,6 +156,7 @@ export function buildCloudflareAuthorizeUrl(params: {
   scopes: string;
   state: string;
   codeChallenge: string;
+  maxUrlLength?: number;
 }): string {
   const url = new URL(CLOUDFLARE_OAUTH_AUTH_URL);
   url.searchParams.set('response_type', 'code');
@@ -237,7 +166,19 @@ export function buildCloudflareAuthorizeUrl(params: {
   url.searchParams.set('state', params.state);
   url.searchParams.set('code_challenge', params.codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
-  return url.toString();
+  const finalUrl = url.toString();
+  const limit = params.maxUrlLength ?? DEFAULT_MAX_AUTHORIZE_URL_LENGTH;
+  if (finalUrl.length > limit) {
+    throw new CloudflareScopeAggregationError(
+      'OAUTH_SCOPE_LIMIT_EXCEEDED',
+      `Generated Cloudflare authorize URL length (${finalUrl.length} chars) exceeds limit (${limit} chars). Reduce selected scopes rather than truncating.`,
+      {
+        estimatedAuthorizeUrlLength: finalUrl.length,
+        maxAuthorizeUrlLength: limit,
+      }
+    );
+  }
+  return finalUrl;
 }
 
 export async function exchangeCloudflareOAuthCode(

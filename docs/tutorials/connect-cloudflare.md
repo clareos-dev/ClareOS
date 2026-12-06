@@ -58,10 +58,10 @@ Authorize ClareOS via Cloudflare OAuth 2.0 (Authorization Code + PKCE). Only acc
    - `CLOUDFLARE_OAUTH_CLIENT_ID` *(required)*
    - `CLOUDFLARE_OAUTH_REDIRECT_URI` *(recommended explicit callback URI)*
 
-### Step 2: Authorize Explicit Accounts in ClareOS
-1. Open **Settings -> Cloudflare Account Integration (OAuth 2.0 + PKCE)** or **Cloudflare Accounts -> Connect Account -> Cloudflare OAuth 2.0**.
-2. Select only the feature permissions you need (least-privilege baseline includes `openid`, `profile`, `email`, `offline_access`, and `account:read`; optional features like `zones_read`, `dns_edit`, `workers_read`, `workers_write`, `analytics_read` can be toggled).
-3. Click **Connect Cloudflare** (`GET /api/integrations/cloudflare/connect`), select the exact Cloudflare account(s) on Cloudflare's consent screen, and approve access.
+### Step 2: Configure Permissions & Authorize Explicit Accounts in ClareOS
+1. Open **OAuth Permissions** in the sidebar (or **Settings -> Cloudflare Account Integration -> Manage 384 Scopes** / **Cloudflare Accounts -> OAuth Permissions**).
+2. Choose one or more built-in profiles (`basic_account_management`, `dns_manager`, `developer_platform`, `security_manager`, `network_manager`, `analytics_manager`, or `full_cloudflare_management`), create reusable custom organization profiles, or toggle individual scopes across the **10 functional groups** (**384 canonical Cloudflare scopes** total).
+3. Click **Save Configuration**, then click **Connect Cloudflare** (`GET /api/integrations/cloudflare/connect`), select the exact Cloudflare account(s) on Cloudflare's consent screen, and approve access.
 4. ClareOS validates the single-use `state`, exchanges the authorization code using the PKCE `code_verifier`, discovers only the accounts returned by Cloudflare's `/accounts` endpoint, and stores AES-256-GCM encrypted tokens strictly isolated to your ClareOS user and workspace.
 
 ### Step 3: Refresh, Disconnect, or Revoke
