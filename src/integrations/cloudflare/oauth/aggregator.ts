@@ -11,6 +11,7 @@ import {
   type CloudflareOAuthFeatureId,
 } from './profiles';
 import {
+  CLOUDFLARE_ACCESS_CATEGORY_ORDER,
   CLOUDFLARE_CANONICAL_SCOPES,
   CLOUDFLARE_SCOPE_MAP,
   CLOUDFLARE_SCOPE_SET,
@@ -293,7 +294,14 @@ export function aggregateCloudflareOAuthScopes(
     collected.delete(excluded);
   }
 
-  const scopes = Array.from(collected).sort((a, b) => a.localeCompare(b));
+  const scopes = Array.from(collected).sort((a, b) => {
+    const defA = CLOUDFLARE_SCOPE_MAP.get(a);
+    const defB = CLOUDFLARE_SCOPE_MAP.get(b);
+    const catA = defA ? CLOUDFLARE_ACCESS_CATEGORY_ORDER[defA.accessCategory] : 1;
+    const catB = defB ? CLOUDFLARE_ACCESS_CATEGORY_ORDER[defB.accessCategory] : 1;
+    if (catA !== catB) return catA - catB;
+    return a.localeCompare(b);
+  });
   if (scopes.length === 0 && !input.allowEmpty) {
     throw new CloudflareScopeAggregationError(
       'EMPTY_SCOPE_SELECTION',

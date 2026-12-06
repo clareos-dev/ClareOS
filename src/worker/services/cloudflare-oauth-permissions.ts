@@ -561,7 +561,7 @@ export async function resolveEffectiveCloudflareOAuthScopes(params: {
 
   const defaultIncluded =
     params.fallbackStrategy === 'accounts_connect_default'
-      ? ['workers-scripts.read', 'workers-scripts.write']
+      ? ['workers-scripts.metadata_read', 'workers-scripts.content_read', 'workers-scripts.edit']
       : [];
 
   const resolved = aggregateCloudflareOAuthScopes({

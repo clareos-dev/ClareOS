@@ -36,7 +36,7 @@ export const CLOUDFLARE_PERMISSION_GROUPS: readonly CloudflarePermissionGroupDef
     id: 'workers_compute',
     name: 'Workers & Compute',
     description:
-      'Deploy and manage Workers scripts, bindings, routes, Workers Builds CI, Pages metadata, Snippets, Containers, Cloudchamber, Browser Rendering, Hyperdrive, and Flagship.',
+      'Deploy and manage Workers scripts, routes, Workers Builds CI, Snippets, Containers, Cloudchamber, Browser Rendering, Hyperdrive, and Flagship.',
     order: 3,
   },
   {

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { validateConfigEntryValue } from '../scripts/deployment/config-manifest';
 import {
+  CLOUDFLARE_ACCESS_CATEGORY_ORDER,
   CLOUDFLARE_BUILT_IN_PROFILES,
   CLOUDFLARE_CANONICAL_SCOPES,
   CLOUDFLARE_OAUTH_FEATURES,
@@ -71,14 +72,68 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
     }
   });
 
-  it('registers exactly 384 unique canonical Cloudflare OAuth scopes mapped across all 10 functional groups', () => {
+  it('registers exactly 384 unique canonical Cloudflare OAuth scopes arranged by access category across all 10 functional groups', () => {
     expect(CLOUDFLARE_CANONICAL_SCOPES).toHaveLength(384);
     expect(CLOUDFLARE_SCOPE_SET.size).toBe(384);
     expect(CLOUDFLARE_PERMISSION_GROUPS).toHaveLength(10);
 
+    const removedWrongScopes = [
+      'ai-search.metadata_read',
+      'aig.metadata_read',
+      'd1.metadata_read',
+      'flagship.evaluate',
+      'http-applications.read',
+      'images.metadata_read',
+      'l4-ddos-managed-ruleset.write',
+      'messaging.metadata_read',
+      'pages.metadata_read',
+      'pipelines.read',
+      'queues.metadata_read',
+      'stream.metadata_read',
+      'websearch.metadata_read',
+      'workers-kv-storage.metadata_read',
+      'workers-r2.metadata_read',
+      'workers-routes.read',
+      'workers-scripts.bind',
+      'workers-scripts.read',
+      'workers-scripts.write',
+      'workers_ai.metadata_read',
+    ];
+    for (const wrong of removedWrongScopes) {
+      expect(CLOUDFLARE_SCOPE_SET.has(wrong)).toBe(false);
+    }
+
+    const addedCanonicalScopes = [
+      'account-api-tokens.write',
+      'scim-provisioning.write',
+      'audit-logs.read',
+      'custom-dashboards.read',
+      'custom-dashboards.write',
+      'observability.read',
+      'observability.write',
+      'cws.read',
+      'cws.write',
+      'zone-security-center-partner-assets.read',
+      'trust-api-assessments.write',
+      'account-security-center-partner-integrations.write',
+      'ai-model.read',
+      'ai-model.write',
+      'workers-scripts.content_read',
+      'workers-scripts.metadata_read',
+      'workers-scripts.edit',
+      'workers-scripts.admin',
+      'cfspeed.read',
+      'cfspeed.write',
+    ];
+    for (const valid of addedCanonicalScopes) {
+      expect(CLOUDFLARE_SCOPE_SET.has(valid)).toBe(true);
+    }
+
     const groupIdSet = new Set(CLOUDFLARE_PERMISSION_GROUPS.map((g) => g.id));
     const groupNameSet = new Set(CLOUDFLARE_PERMISSION_GROUPS.map((g) => g.name));
     const countsByGroup = new Map<string, number>();
+    const countsByCategory = { read: 0, write: 0, admin: 0 };
+    let prevCategoryOrder = -1;
 
     for (const entry of CLOUDFLARE_CANONICAL_SCOPES) {
       expect(entry.scope.trim()).toBe(entry.scope);
@@ -89,18 +144,28 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
       expect(entry.description.trim().length).toBeGreaterThan(10);
       expect(entry.accessType.trim().length).toBeGreaterThan(0);
       countsByGroup.set(entry.groupId, (countsByGroup.get(entry.groupId) ?? 0) + 1);
+      countsByCategory[entry.accessCategory] += 1;
+      const catOrder = CLOUDFLARE_ACCESS_CATEGORY_ORDER[entry.accessCategory];
+      expect(catOrder).toBeGreaterThanOrEqual(prevCategoryOrder);
+      prevCategoryOrder = catOrder;
     }
 
+    expect(countsByCategory).toEqual({
+      read: 185,
+      write: 188,
+      admin: 11,
+    });
+
     expect(Object.fromEntries(countsByGroup)).toEqual({
-      account_identity: 18,
+      account_identity: 20,
       dns_domains: 30,
-      workers_compute: 23,
-      network_connectivity: 53,
-      security_zero_trust: 139,
-      analytics_observability: 18,
-      storage_data: 31,
-      media_communications: 28,
-      developer_platform_ai: 30,
+      workers_compute: 20,
+      network_connectivity: 55,
+      security_zero_trust: 143,
+      analytics_observability: 23,
+      storage_data: 26,
+      media_communications: 25,
+      developer_platform_ai: 28,
       advanced_specialized: 14,
     });
 
@@ -122,7 +187,7 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
     const expectedCounts: Record<string, number> = {
       basic_account_management: 8,
       dns_manager: 30,
-      developer_platform: 57,
+      developer_platform: 58,
       security_manager: 50,
       network_manager: 47,
       analytics_manager: 20,
@@ -142,18 +207,19 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
       }
     }
 
-    // Legacy feature resolution also emits only canonical scopes and zero OIDC placeholders
+    // Legacy feature resolution also emits only canonical scopes arranged by access category (read -> write) and zero OIDC placeholders
     const legacyResolved = resolveCloudflareFeatureScopes({
       featureIds: ['account_identity', 'workers_read', 'dns_edit'],
     });
     expect(legacyResolved.scopes).toEqual([
       'account-settings.read',
       'dns.read',
-      'dns.write',
       'memberships.read',
       'user-details.read',
-      'workers-scripts.read',
+      'workers-scripts.content_read',
+      'workers-scripts.metadata_read',
       'zone.read',
+      'dns.write',
     ]);
     expect(CLOUDFLARE_OAUTH_FEATURES.length).toBeGreaterThanOrEqual(6);
   });
@@ -162,13 +228,13 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
     const combined = aggregateCloudflareOAuthScopes({
       profileIds: ['basic_account_management', 'dns_manager'],
       groupIds: ['storage_data'],
-      includedScopes: ['workers-scripts.read', 'dns.read'], // dns.read overlaps dns_manager
+      includedScopes: ['workers-scripts.metadata_read', 'dns.read'], // dns.read overlaps dns_manager
       excludedScopes: ['dns-firewall.write'],
     });
 
     expect(combined.scopes).toContain('account-settings.read');
     expect(combined.scopes).toContain('d1.read');
-    expect(combined.scopes).toContain('workers-scripts.read');
+    expect(combined.scopes).toContain('workers-scripts.metadata_read');
     expect(combined.scopes).toContain('dns.read');
     expect(combined.scopes).not.toContain('dns-firewall.write');
     expect(new Set(combined.scopes).size).toBe(combined.scopeCount);
@@ -181,12 +247,12 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
           id: 'custom-1',
           name: 'Edge SRE',
           baseProfileIds: ['analytics_manager'],
-          includedScopes: ['workers-scripts.write'],
+          includedScopes: ['workers-scripts.edit'],
           excludedScopes: ['zone-observability.write'],
         },
       ],
     });
-    expect(customCombined.scopes).toContain('workers-scripts.write');
+    expect(customCombined.scopes).toContain('workers-scripts.edit');
     expect(customCombined.scopes).toContain('analytics.read');
     expect(customCombined.scopes).not.toContain('zone-observability.write');
   });
@@ -402,7 +468,7 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
           name: 'DNS & Workers Ops',
           description: 'Combined DNS + Workers scripts without AI',
           baseProfileIds: ['dns_manager'],
-          includedScopes: ['workers-scripts.read', 'workers-scripts.write'],
+          includedScopes: ['workers-scripts.metadata_read', 'workers-scripts.edit'],
           excludedScopes: ['dns-firewall.write'],
         }),
       }),
@@ -474,7 +540,7 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
     };
     expect(statusJson.activePermissionSummary.source).toBe('d1_config');
     expect(statusJson.activePermissionSummary.customProfileIds).toEqual([createdProfile.id]);
-    expect(statusJson.defaultScopes).toContain('workers-scripts.write');
+    expect(statusJson.defaultScopes).toContain('workers-scripts.edit');
     expect(statusJson.defaultScopes).not.toContain('dns-firewall.write');
 
     // Deleting custom profile scrubs its ID cleanly from saved active config
@@ -522,7 +588,7 @@ describe('Cloudflare OAuth 384-Scope Permission Management System', () => {
       resolution: { scopeCount: number; scopeBytes: number; scopeString: string };
     };
     expect(saveFullJson.resolution.scopeCount).toBe(384);
-    expect(saveFullJson.resolution.scopeBytes).toBe(7764);
+    expect(saveFullJson.resolution.scopeBytes).toBe(7769);
 
     // Both /api/integrations/cloudflare/connect and /api/accounts/oauth/start emit all 384 canonical scopes without OIDC scopes
     const connectFull = await ctx.app.fetch(

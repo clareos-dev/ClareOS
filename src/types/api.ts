@@ -246,6 +246,7 @@ export interface CloudflareCanonicalScope {
   secondaryServices?: string[];
   description: string;
   accessType: string;
+  accessCategory: CloudflareScopeAccessCategory;
   enabled: boolean;
 }
 

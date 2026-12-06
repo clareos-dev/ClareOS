@@ -70,22 +70,53 @@ interface LimitExceededDetails {
   }>;
 }
 
+const ACCESS_CATEGORY_ORDER: Record<CloudflareScopeAccessCategory, number> = {
+  read: 0,
+  write: 1,
+  admin: 2,
+};
+
+const ACCESS_CATEGORY_SECTIONS: ReadonlyArray<{
+  id: CloudflareScopeAccessCategory;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'read',
+    label: 'Read & Inspect',
+    description: 'Read-only metadata, content inspection, monitoring, and reporting scopes',
+  },
+  {
+    id: 'write',
+    label: 'Write & Execute',
+    description: 'Create, update, edit, purge, run, bind, send, and configuration mutation scopes',
+  },
+  {
+    id: 'admin',
+    label: 'Admin & Revoke',
+    description: 'High-privilege administrative, deletion, and session/token revocation scopes',
+  },
+];
+
 function classifyAccessCategory(accessType: string): CloudflareScopeAccessCategory {
   const lower = accessType.toLowerCase();
-  if (lower === 'read' || lower === 'verify' || lower === 'check' || lower === 'export') {
+  if (
+    lower === 'read' ||
+    lower === 'content_read' ||
+    lower === 'metadata_read' ||
+    lower === 'monitoring' ||
+    lower === 'report'
+  ) {
     return 'read';
   }
-  if (
-    lower === 'admin' ||
-    lower === 'delete' ||
-    lower === 'revoke' ||
-    lower === 'purge' ||
-    lower === 'manage' ||
-    lower === 'rotate'
-  ) {
+  if (lower === 'admin' || lower === 'revoke') {
     return 'admin';
   }
   return 'write';
+}
+
+function resolveEntryAccessCategory(entry: Pick<CloudflareCanonicalScope, 'accessType' | 'accessCategory'>): CloudflareScopeAccessCategory {
+  return entry.accessCategory ?? classifyAccessCategory(entry.accessType);
 }
 
 function accessCategoryBadgeClasses(category: CloudflareScopeAccessCategory): string {
@@ -286,9 +317,25 @@ export function CloudflarePermissionsView({
     return set;
   }, [sourceScopesSet, draft.includedScopes, draft.excludedScopes]);
 
+  const scopeLookupMap = useMemo(() => {
+    const map = new Map<string, CloudflareCanonicalScope>();
+    for (const entry of registry?.scopes ?? []) {
+      map.set(entry.scope, entry);
+    }
+    return map;
+  }, [registry]);
+
   const effectiveScopes = useMemo(
-    () => Array.from(selectedScopeSet).sort((a, b) => a.localeCompare(b)),
-    [selectedScopeSet]
+    () =>
+      Array.from(selectedScopeSet).sort((a, b) => {
+        const entryA = scopeLookupMap.get(a);
+        const entryB = scopeLookupMap.get(b);
+        const catA = entryA ? ACCESS_CATEGORY_ORDER[resolveEntryAccessCategory(entryA)] : 1;
+        const catB = entryB ? ACCESS_CATEGORY_ORDER[resolveEntryAccessCategory(entryB)] : 1;
+        if (catA !== catB) return catA - catB;
+        return a.localeCompare(b);
+      }),
+    [selectedScopeSet, scopeLookupMap]
   );
 
   const effectiveScopeString = useMemo(() => effectiveScopes.join(' '), [effectiveScopes]);
@@ -303,13 +350,26 @@ export function CloudflarePermissionsView({
     [effectiveScopeString]
   );
 
+  const totalCategoryCounts = useMemo(() => {
+    let read = 0;
+    let write = 0;
+    let admin = 0;
+    for (const entry of registry?.scopes ?? []) {
+      const cat = resolveEntryAccessCategory(entry);
+      if (cat === 'read') read += 1;
+      else if (cat === 'admin') admin += 1;
+      else write += 1;
+    }
+    return { read, write, admin };
+  }, [registry]);
+
   const accessMix = useMemo(() => {
     let read = 0;
     let write = 0;
     let admin = 0;
     for (const entry of registry?.scopes ?? []) {
       if (!selectedScopeSet.has(entry.scope)) continue;
-      const cat = classifyAccessCategory(entry.accessType);
+      const cat = resolveEntryAccessCategory(entry);
       if (cat === 'read') read += 1;
       else if (cat === 'admin') admin += 1;
       else write += 1;
@@ -329,7 +389,7 @@ export function CloudflarePermissionsView({
       let write = 0;
       let admin = 0;
       for (const e of selectedEntries) {
-        const cat = classifyAccessCategory(e.accessType);
+        const cat = resolveEntryAccessCategory(e);
         if (cat === 'read') read += 1;
         else if (cat === 'admin') admin += 1;
         else write += 1;
@@ -360,25 +420,33 @@ export function CloudflarePermissionsView({
 
     for (const group of registry?.groups ?? []) {
       const entries = scopesByGroup.get(group.id) ?? [];
-      const matching = entries.filter((entry) => {
-        if (accessFilter !== 'all') {
-          if (accessFilter === 'cat:read' || accessFilter === 'cat:write' || accessFilter === 'cat:admin') {
-            const cat = classifyAccessCategory(entry.accessType);
-            if (`cat:${cat}` !== accessFilter) return false;
-          } else if (entry.accessType !== accessFilter) {
-            return false;
+      const matching = entries
+        .filter((entry) => {
+          if (accessFilter !== 'all') {
+            if (accessFilter === 'cat:read' || accessFilter === 'cat:write' || accessFilter === 'cat:admin') {
+              const cat = resolveEntryAccessCategory(entry);
+              if (`cat:${cat}` !== accessFilter) return false;
+            } else if (entry.accessType !== accessFilter) {
+              return false;
+            }
           }
-        }
-        if (!q) return true;
-        return (
-          entry.scope.toLowerCase().includes(q) ||
-          entry.service.toLowerCase().includes(q) ||
-          (entry.secondaryServices || []).some((s) => s.toLowerCase().includes(q)) ||
-          entry.group.toLowerCase().includes(q) ||
-          entry.description.toLowerCase().includes(q) ||
-          entry.accessType.toLowerCase().includes(q)
-        );
-      });
+          if (!q) return true;
+          return (
+            entry.scope.toLowerCase().includes(q) ||
+            entry.service.toLowerCase().includes(q) ||
+            (entry.secondaryServices || []).some((s) => s.toLowerCase().includes(q)) ||
+            entry.group.toLowerCase().includes(q) ||
+            entry.description.toLowerCase().includes(q) ||
+            entry.accessType.toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) => {
+          const catDiff =
+            ACCESS_CATEGORY_ORDER[resolveEntryAccessCategory(a)] -
+            ACCESS_CATEGORY_ORDER[resolveEntryAccessCategory(b)];
+          if (catDiff !== 0) return catDiff;
+          return a.scope.localeCompare(b.scope);
+        });
       map.set(group.id, matching);
     }
     return map;
@@ -1130,7 +1198,7 @@ export function CloudflarePermissionsView({
               aria-label="Search canonical Cloudflare scopes"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search scope identifier (e.g. workers-scripts.write), product, or description..."
+              placeholder="Search scope identifier (e.g. workers-scripts.edit), product, or description..."
               className="pl-9 pr-8"
             />
             {searchQuery && (
@@ -1151,10 +1219,10 @@ export function CloudflarePermissionsView({
             onChange={(e) => setAccessFilter(e.target.value)}
             className="w-full sm:w-auto sm:min-w-[170px]"
           >
-            <option value="all">All Access Types</option>
-            <option value="cat:read">Category: Read / Verify</option>
-            <option value="cat:write">Category: Write / Run</option>
-            <option value="cat:admin">Category: Admin / Delete / Revoke</option>
+            <option value="all">All Access Categories</option>
+            <option value="cat:read">Category: Read & Inspect ({totalCategoryCounts.read})</option>
+            <option value="cat:write">Category: Write & Execute ({totalCategoryCounts.write})</option>
+            <option value="cat:admin">Category: Admin & Revoke ({totalCategoryCounts.admin})</option>
             {distinctAccessTypes.map((t) => (
               <option key={t} value={t}>
                 Operation: {t}
@@ -1181,8 +1249,34 @@ export function CloudflarePermissionsView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80 text-xs">
-          <div className="text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
-            Showing {totalVisibleScopes} of {registry?.totalCanonicalScopes ?? 384} canonical scopes
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-zinc-500 dark:text-zinc-400 font-mono tabular-nums mr-1">
+              Showing {totalVisibleScopes} of {registry?.totalCanonicalScopes ?? 384}
+            </span>
+            <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-0.5">
+              {[
+                { key: 'all', label: `All (${registry?.totalCanonicalScopes ?? 384})` },
+                { key: 'cat:read', label: `Read (${totalCategoryCounts.read})` },
+                { key: 'cat:write', label: `Write (${totalCategoryCounts.write})` },
+                { key: 'cat:admin', label: `Admin (${totalCategoryCounts.admin})` },
+              ].map((tab) => {
+                const active = accessFilter === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setAccessFilter(tab.key)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" size="xs" onClick={expandAllGroups}>
@@ -1275,43 +1369,78 @@ export function CloudflarePermissionsView({
               </div>
 
               {isExpanded && (
-                <div className="border-t border-zinc-200/80 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800/70">
-                  {visibleScopes.map((entry) => {
-                    const checked = selectedScopeSet.has(entry.scope);
-                    const category = classifyAccessCategory(entry.accessType);
+                <div className="border-t border-zinc-200/80 dark:border-zinc-800">
+                  {ACCESS_CATEGORY_SECTIONS.map((section) => {
+                    const sectionScopes = visibleScopes.filter(
+                      (entry) => resolveEntryAccessCategory(entry) === section.id
+                    );
+                    if (sectionScopes.length === 0) return null;
+                    const sectionSelectedCount = sectionScopes.filter((e) =>
+                      selectedScopeSet.has(e.scope)
+                    ).length;
+
                     return (
-                      <label
-                        key={entry.scope}
-                        className={`px-4 py-2.5 flex items-start gap-3 transition-colors ${
-                          checked ? 'bg-orange-50/35 dark:bg-orange-500/5' : 'hover:bg-zinc-50/70 dark:hover:bg-zinc-900/50'
-                        } ${canManage ? 'cursor-pointer' : 'cursor-default'}`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={!canManage}
-                          onChange={() => toggleSingleScope(entry.scope)}
-                          className="mt-0.5 shrink-0 accent-orange-600"
-                        />
-                        <div className="flex-1 min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <code className="font-mono text-xs font-medium text-zinc-950 dark:text-zinc-100">
-                              {entry.scope}
-                            </code>
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
-                              {entry.service}
-                            </span>
+                      <div key={section.id} className="border-b last:border-b-0 border-zinc-200/70 dark:border-zinc-800">
+                        <div className="px-4 py-2 bg-zinc-100/70 dark:bg-zinc-900/70 border-b border-zinc-200/70 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
                             <span
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-mono uppercase ${accessCategoryBadgeClasses(category)}`}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-mono uppercase ${accessCategoryBadgeClasses(section.id)}`}
                             >
-                              {entry.accessType}
+                              {section.id}
+                            </span>
+                            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                              {section.label}
+                            </span>
+                            <span className="text-[11px] text-zinc-500 dark:text-zinc-400 hidden sm:inline">
+                              — {section.description}
                             </span>
                           </div>
-                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
-                            {entry.description}
-                          </p>
+                          <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300 tabular-nums">
+                            {sectionSelectedCount} / {sectionScopes.length}
+                          </span>
                         </div>
-                      </label>
+
+                        <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                          {sectionScopes.map((entry) => {
+                            const checked = selectedScopeSet.has(entry.scope);
+                            const category = resolveEntryAccessCategory(entry);
+                            return (
+                              <label
+                                key={entry.scope}
+                                className={`px-4 py-2.5 flex items-start gap-3 transition-colors ${
+                                  checked ? 'bg-orange-50/35 dark:bg-orange-500/5' : 'hover:bg-zinc-50/70 dark:hover:bg-zinc-900/50'
+                                } ${canManage ? 'cursor-pointer' : 'cursor-default'}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={!canManage}
+                                  onChange={() => toggleSingleScope(entry.scope)}
+                                  className="mt-0.5 shrink-0 accent-orange-600"
+                                />
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <code className="font-mono text-xs font-medium text-zinc-950 dark:text-zinc-100">
+                                      {entry.scope}
+                                    </code>
+                                    <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
+                                      {entry.service}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border text-[10px] font-mono uppercase ${accessCategoryBadgeClasses(category)}`}
+                                    >
+                                      {entry.accessType}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                                    {entry.description}
+                                  </p>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
